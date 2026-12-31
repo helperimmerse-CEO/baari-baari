@@ -52,8 +52,12 @@ export function App() {
           const d = await r.json().catch(() => null);
           if (r.ok && d?.dbState === 'connected') {
             setApiOfflineReason('');
+          } else if (d?.reason || d?.error) {
+            setApiOfflineReason(d.reason || d.error);
+          } else if (r.status === 404) {
+            setApiOfflineReason('Backend API route (/api/health) returned 404 — backend is not deployed/running on this host.');
           } else {
-            setApiOfflineReason(d?.reason || 'API server is not responding.');
+            setApiOfflineReason(`API server error (HTTP ${r.status}).`);
           }
         })
         .catch(() => setApiOfflineReason('API server is unreachable.'));
