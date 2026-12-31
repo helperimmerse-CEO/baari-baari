@@ -580,9 +580,7 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                       {tk.status === 'waiting' && (
                         <>
                           <button onClick={() => action(`/api/tickets/${tk._id}/start`, 'POST', undefined, 'Service started!')} className="px-3 py-1.5 rounded-lg bg-[#C2410C] text-white text-xs font-bold flex items-center gap-1 cursor-pointer"><Play className="w-3 h-3 fill-white" /> Start</button>
-                          {features.smartLocationSwap && (
-                            <button onClick={() => action(`/api/tickets/${tk._id}/suggest-swap`, 'POST', undefined, 'Swap suggestion created')} className="px-2.5 py-1.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold flex items-center gap-1 cursor-pointer"><ArrowRightLeft className="w-3.5 h-3.5" /> Swap</button>
-                          )}
+                          <button onClick={() => action(`/api/tickets/${tk._id}/swap-now`, 'POST', undefined, 'Swapped immediately! Next customer & staff alerted.')} className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1 cursor-pointer" title="Swap this token behind the next waiting customer immediately"><ArrowRightLeft className="w-3.5 h-3.5" /> Swap Now</button>
                         </>
                       )}
                       {tk.status === 'in_service' && (
@@ -1077,8 +1075,9 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                 {salon.location?.lat != null ? `Update Salon GPS (${salon.location.lat.toFixed(4)}, ${salon.location.lng?.toFixed(4)})` : 'Capture Current Salon GPS Location'}
               </button>
               <label className="block space-y-1">
-                <span className="font-semibold">Grace Wait Before Swap Suggestion (min)</span>
-                <input type="number" defaultValue={salon.settings.graceMinutes} onBlur={(e) => action('/api/owner/salon', 'PATCH', { settings: { graceMinutes: Number(e.target.value) } }, 'Saved')} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm font-bold" />
+                <span className="font-semibold">Auto-Swap Wait Time (min)</span>
+                <span className="block text-[10px] text-stone-500">If customer doesn’t arrive within this time (and admin doesn’t swap manually), queue auto-swaps to next customer.</span>
+                <input type="number" min={1} defaultValue={salon.settings.graceMinutes} onBlur={(e) => action('/api/owner/salon', 'PATCH', { settings: { graceMinutes: Math.max(1, Number(e.target.value) || 2) } }, 'Auto-swap timeout saved ✓')} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm font-bold" />
               </label>
               <label className="block space-y-1">
                 <span className="font-semibold">Alarm Distance Threshold (km)</span>

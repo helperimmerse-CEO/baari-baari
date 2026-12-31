@@ -167,23 +167,29 @@ export const CustomerView: React.FC<{
       (tk.status === 'waiting' || tk.status === 'in_service') &&
       (!initialSalonSlug || tk.salonId?.slug === initialSalonSlug)
   );
-  const waitingTokens = activeTokens.filter((tk) => tk.status === 'waiting' && !tk.swapReason);
+  // Keep a swapped-behind customer quiet ONLY while someone is still ahead of them; once they reach #1 (peopleAhead === 0) alert them again!
+  const waitingTokens = activeTokens.filter(
+    (tk) => tk.status === 'waiting' && (!tk.swapReason || tk.live.peopleAhead === 0)
+  );
 
-  // Pick the most urgent waiting token for voice + mobile push notifications
-  const primaryAlertToken = [...waitingTokens].sort((a, b) => {
-    const aUrg = a.live.peopleAhead === 0 || a.alarmSent ? 0 : a.live.peopleAhead === 1 || a.notifiedNext ? 1 : 2;
-    const bUrg = b.live.peopleAhead === 0 || b.alarmSent ? 0 : b.live.peopleAhead === 1 || b.notifiedNext ? 1 : 2;
-    if (aUrg !== bUrg) return aUrg - bUrg;
-    return a.live.peopleAhead - b.live.peopleAhead;
-  })[0] || null;
-
-  const alertStage: 'now' | 'next' | 'waiting' | null = primaryAlertToken
-    ? primaryAlertToken.live.peopleAhead === 0 || primaryAlertToken.alarmSent
+  // Group simultaneous ready/next tokens (e.g. 1 customer booked #1, #2, #3 for 3 free employees!)
+  const nowReadyTokens = waitingTokens.filter((tk) => tk.live.peopleAhead === 0 || tk.alarmSent);
+  const nextUpTokens = waitingTokens.filter(
+    (tk) => !(tk.live.peopleAhead === 0 || tk.alarmSent) && (tk.live.peopleAhead === 1 || tk.notifiedNext)
+  );
+  const alertGroupTokens =
+    nowReadyTokens.length > 0 ? nowReadyTokens : nextUpTokens.length > 0 ? nextUpTokens : waitingTokens.slice(0, 1);
+  const alertStage: 'now' | 'next' | 'waiting' | null =
+    nowReadyTokens.length > 0
       ? 'now'
-      : primaryAlertToken.live.peopleAhead === 1 || primaryAlertToken.notifiedNext
+      : nextUpTokens.length > 0
       ? 'next'
-      : 'waiting'
-    : null;
+      : waitingTokens.length > 0
+      ? 'waiting'
+      : null;
+  const primaryAlertToken = alertGroupTokens[0] || null;
+  const alertTokenNums = alertGroupTokens.map((t) => t.tokenNumber);
+  const alertTokenNumsKey = alertTokenNums.join(',');
 
   // Rating popups STILL work right after service finishes (independent of My Token list!)
   const pendingEmpRating = myTickets.find(
@@ -193,8 +199,8 @@ export const CustomerView: React.FC<{
     (tk) => tk.status === 'completed' && tk.rating && !tk.salonRating && !dismissedIds.includes(`salon_${tk._id}`)
   );
 
-  // FAST Repeating Bilingual Hindi → English Voice + Mobile Push Notification!
-  // Keeps informing token name, number, currently cutting token, and wait time UNTIL service starts (in_service) or swapped!
+  // Bilingual Hindi → English Voice + Mobile Push Notification (repeats every 30s!)
+  // Counts & announces ALL simultaneous tokens together when multiple employees are free!
   const alertTokenId = primaryAlertToken?._id || '';
   const alertTokenNumber = primaryAlertToken?.tokenNumber || 0;
   const alertTokenName = primaryAlertToken?.customerName || '';
@@ -208,17 +214,22 @@ export const CustomerView: React.FC<{
       return;
     }
 
-    const notifKey = `${alertTokenId}_${alertStage}_${alertAhead}_${alertNowServing ?? 'none'}`;
+    const nums = alertTokenNumsKey ? alertTokenNumsKey.split(',').map(Number).filter(Boolean) : [alertTokenNumber];
+    const isMulti = nums.length > 1;
+    const notifKey = `${alertStage}_${alertTokenNumsKey}_${alertAhead}_${alertNowServing ?? 'none'}`;
     if (lastNotifKeyRef.current !== notifKey) {
       lastNotifKeyRef.current = notifKey;
       const servingTxt = alertNowServing ? `Now cutting #${alertNowServing}` : 'Chair free';
-      const title =
-        alertStage === 'now'
-          ? `🚨 Token #${alertTokenNumber} (${alertTokenName}) — YOUR TURN!`
-          : alertStage === 'next'
-          ? `🔔 Token #${alertTokenNumber} (${alertTokenName}) — NEXT UP!`
-          : `⏳ Token #${alertTokenNumber} (${alertTokenName}) — ${alertAhead} ahead`;
-      const body = `${servingTxt} • Est. wait ~${alertWaitMin} min`;
+      const title = isMulti
+        ? alertStage === 'now'
+          ? `🚨 ${nums.length} Tokens Ready Now: #${nums.join(', #')}`
+          : `🔔 ${nums.length} Tokens Next Up: #${nums.join(', #')}`
+        : alertStage === 'now'
+        ? `🚨 Token #${alertTokenNumber} (${alertTokenName}) — YOUR TURN!`
+        : alertStage === 'next'
+        ? `🔔 Token #${alertTokenNumber} (${alertTokenName}) — NEXT UP!`
+        : `⏳ Token #${alertTokenNumber} (${alertTokenName}) — ${alertAhead} ahead`;
+      const body = isMulti ? 'Multiple staff are free — please proceed to your chairs!' : `${servingTxt} • Est. wait ~${alertWaitMin} min`;
       triggerNotification(title, body);
     }
 
@@ -232,6 +243,7 @@ export const CustomerView: React.FC<{
         stage: alertStage,
         tokenNumber: alertTokenNumber,
         tokenName: alertTokenName,
+        tokenNumbers: isMulti ? nums : undefined,
         nowServingToken: alertNowServing,
         peopleAhead: alertAhead,
         waitMin: alertWaitMin,
@@ -239,9 +251,8 @@ export const CustomerView: React.FC<{
     };
 
     fireVoice();
-    // Fast repeat cadence: 6s when turn is NOW, 8s when NEXT, 25s status update when 2+ ahead
-    const intervalMs = alertStage === 'now' ? 6000 : alertStage === 'next' ? 8000 : 25000;
-    const repeatTimer = setInterval(fireVoice, intervalMs);
+    // Repeat notification every 30 seconds until service starts or turn swaps
+    const repeatTimer = setInterval(fireVoice, 30000);
     return () => {
       clearInterval(repeatTimer);
       stopSpeechAlert();
@@ -251,6 +262,7 @@ export const CustomerView: React.FC<{
     alertStage,
     alertTokenNumber,
     alertTokenName,
+    alertTokenNumsKey,
     alertNowServing,
     alertAhead,
     alertWaitMin,
@@ -442,11 +454,15 @@ export const CustomerView: React.FC<{
               {primaryAlertToken && (
                 <div className={`rounded-2xl p-3 border flex flex-wrap items-center justify-between gap-2 text-xs ${alertStage === 'now' ? 'bg-rose-600 text-white border-rose-700 pulse-alarm' : alertStage === 'next' ? 'bg-amber-400 text-stone-950 border-amber-500' : 'bg-stone-900 text-white border-stone-800'}`}>
                   <div className="font-bold">
-                    {alertStage === 'now'
-                      ? `🚨 #${alertTokenNumber} (${alertTokenName}) — YOUR TURN NOW! Repeating every 6s`
+                    {alertTokenNums.length > 1
+                      ? alertStage === 'now'
+                        ? `🚨 ${alertTokenNums.length} Tokens Ready NOW (#${alertTokenNums.join(', #')}) — Proceed to chairs! (Repeats every 30s)`
+                        : `🔔 ${alertTokenNums.length} Tokens Next (#${alertTokenNums.join(', #')}) — Get ready! (Repeats every 30s)`
+                      : alertStage === 'now'
+                      ? `🚨 #${alertTokenNumber} (${alertTokenName}) — YOUR TURN NOW! (Repeats every 30s)`
                       : alertStage === 'next'
-                      ? `🔔 #${alertTokenNumber} (${alertTokenName}) — NEXT UP! Repeating every 8s`
-                      : `🔊 Live voice tracking #${alertTokenNumber} (${alertTokenName}) • ${alertAhead} ahead`}
+                      ? `🔔 #${alertTokenNumber} (${alertTokenName}) — NEXT UP! (Repeats every 30s)`
+                      : `🔊 Live voice tracking #${alertTokenNumber} (${alertTokenName}) • ${alertAhead} ahead (Repeats every 30s)`}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -466,6 +482,7 @@ export const CustomerView: React.FC<{
                           stage: alertStage || 'waiting',
                           tokenNumber: alertTokenNumber,
                           tokenName: alertTokenName,
+                          tokenNumbers: alertTokenNums.length > 1 ? alertTokenNums : undefined,
                           nowServingToken: alertNowServing,
                           peopleAhead: alertAhead,
                           waitMin: alertWaitMin,
@@ -607,6 +624,13 @@ export const CustomerView: React.FC<{
       {/* MULTI-MEMBER / FAMILY BOOKING */}
       {mode === 'book' && detail && (
         <div className="space-y-4">
+          {detail.salon.shopStatus !== 'open' && (
+            <div className="rounded-2xl bg-rose-50 border-2 border-rose-300 p-4 text-xs font-bold text-rose-900">
+              {detail.salon.shopStatus === 'break'
+                ? '⏸ Salon is currently on break. Booking will be enabled once the salon reopens.'
+                : '🔒 Salon is currently closed. You can book a token only when the salon is Open.'}
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <div className="font-bold text-sm text-stone-900 flex items-center gap-1.5">
               <Users className="w-4 h-4 text-[#C2410C]" />
@@ -753,11 +777,15 @@ export const CustomerView: React.FC<{
                 </div>
               </div>
               <button
-                disabled={!allMembersValid || detail.salon.shopStatus === 'closed'}
+                disabled={!allMembersValid || detail.salon.shopStatus !== 'open'}
                 onClick={handleBook}
                 className="px-5 py-3 rounded-xl bg-[#C2410C] text-white font-bold text-sm cursor-pointer disabled:opacity-40"
               >
-                Book {members.length} Token{members.length > 1 ? 's' : ''}
+                {detail.salon.shopStatus !== 'open'
+                  ? detail.salon.shopStatus === 'break'
+                    ? 'Salon On Break'
+                    : 'Salon Closed'
+                  : `Book ${members.length} Token${members.length > 1 ? 's' : ''}`}
               </button>
             </div>
           </div>

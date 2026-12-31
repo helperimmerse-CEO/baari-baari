@@ -97,12 +97,13 @@ export interface BilingualAlertOptions {
   stage: 'waiting' | 'next' | 'now';
   tokenNumber: number;
   tokenName?: string;
+  tokenNumbers?: number[];
   nowServingToken?: number | null;
   peopleAhead?: number;
   waitMin?: number;
 }
 
-/** Speak fast, clear turn announcement FIRST in Hindi, THEN in English — includes token name & currently cutting token */
+/** Speak fast, clear turn announcement FIRST in Hindi, THEN in English — supports single OR grouped simultaneous tokens! */
 export function speakBilingualAlert(
   stageOrOpts: 'waiting' | 'next' | 'now' | BilingualAlertOptions,
   tokenNumberArg?: number
@@ -111,13 +112,22 @@ export function speakBilingualAlert(
     typeof stageOrOpts === 'string'
       ? { stage: stageOrOpts, tokenNumber: tokenNumberArg ?? 0 }
       : stageOrOpts;
-  const { stage, tokenNumber, tokenName, nowServingToken, peopleAhead = 0, waitMin = 0 } = opts;
+  const { stage, tokenNumber, tokenName, tokenNumbers, nowServingToken, peopleAhead = 0, waitMin = 0 } = opts;
 
   playChime(stage === 'now' ? 'alarm' : stage === 'next' ? 'turn' : 'soft');
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     stopSpeechAlert();
     window.speechSynthesis.resume();
+
+    const isMulti = Array.isArray(tokenNumbers) && tokenNumbers.length > 1;
+    const multiCount = isMulti ? tokenNumbers!.length : 1;
+    const multiHiList = isMulti
+      ? tokenNumbers!.slice(0, -1).join(', ') + ' और ' + tokenNumbers![tokenNumbers!.length - 1]
+      : '';
+    const multiEnList = isMulti
+      ? tokenNumbers!.slice(0, -1).join(', ') + ', and ' + tokenNumbers![tokenNumbers!.length - 1]
+      : '';
 
     const cleanName = tokenName ? tokenName.replace(/[()]/g, ' ').trim() : '';
     const nameHi = cleanName ? `, ${cleanName}` : '';
@@ -128,7 +138,13 @@ export function speakBilingualAlert(
     let hiText = '';
     let enText = '';
 
-    if (stage === 'now') {
+    if (isMulti && stage === 'now') {
+      hiText = `ध्यान दें! ${multiCount} टोकन का नंबर आ गया है — टोकन नंबर ${multiHiList}। कृपया अपनी-अपनी कुर्सी पर जाएँ।`;
+      enText = `Attention! ${multiCount} tokens are ready now — token numbers ${multiEnList}. Please proceed to your chairs.`;
+    } else if (isMulti && stage === 'next') {
+      hiText = `ध्यान दें! ${multiCount} टोकन का अगला नंबर है — टोकन नंबर ${multiHiList}। तैयार रहें।`;
+      enText = `Attention! ${multiCount} tokens are next — token numbers ${multiEnList}. Please get ready.`;
+    } else if (stage === 'now') {
       hiText = `टोकन नंबर ${tokenNumber}${nameHi} — आपका नंबर आ गया है! तुरंत कुर्सी पर पहुँचें।${servingHi}`;
       enText = `Token ${tokenNumber}${nameEn} — your turn NOW! Proceed to the chair.${servingEn}`;
     } else if (stage === 'next') {

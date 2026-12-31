@@ -104,6 +104,7 @@ app.use('/api', async (req, res, next) => {
     if (req.method === 'GET' || req.method === 'POST') {
       SwapSuggestion.find({ status: 'pending', autoApproveAt: { $lte: new Date() } })
         .then((due) => Promise.all(due.map((sw) => executeSwapApproval(sw, true))))
+        .then(() => sweepNoShowAutoSwaps())
         .catch(() => {});
       const todayIst = getIstDateStr();
       if (lastAutoCleanupIst !== todayIst) {
@@ -582,7 +583,89 @@ async function runGarbageCleanup({ salonId = null } = {}) {
   };
 }
 
-// Background 2-minute Auto-Swap Escalation Sweep (runs every 10 seconds) + 6-hour garbage cleanup
+function getAutoSwapMinutes(salon) {
+  const val = Number(salon?.settings?.graceMinutes ?? salon?.settings?.autoSwapMinutes ?? AUTO_SWAP_MINUTES);
+  return Number.isFinite(val) && val >= 1 ? val : AUTO_SWAP_MINUTES;
+}
+
+async function notifyIfChairFree(salon, ticket, karigar) {
+  if (!karigar) return false;
+  const aheadCount = await Ticket.countDocuments({
+    salonId: salon._id,
+    karigarId: karigar._id,
+    status: { $in: ['in_service', 'waiting'] },
+    _id: { $ne: ticket._id },
+    queueOrderAt: { $lte: ticket.queueOrderAt },
+  });
+  if (aheadCount === 0) {
+    ticket.notifiedNext = true;
+    ticket.alarmSent = true;
+    ticket.waitStartedAt = new Date();
+    await ticket.save();
+    await Notification.create({
+      salonId: salon._id,
+      target: 'customer',
+      targetId: String(ticket._id),
+      title: `🚨 YOUR TURN NOW: #${ticket.tokenNumber} (${ticket.customerName})`,
+      body: `${karigar.name} is FREE right now — please proceed to the chair immediately!`,
+      type: 'alarm',
+    });
+    return true;
+  }
+  return false;
+}
+
+async function sweepNoShowAutoSwaps() {
+  const candidates = await Ticket.find({
+    status: 'waiting',
+    notifiedNext: true,
+    confirmedComing: false,
+    waitStartedAt: { $ne: null },
+    karigarId: { $ne: null },
+  })
+    .sort({ waitStartedAt: 1 })
+    .limit(30);
+
+  if (candidates.length === 0) return;
+  const salonIds = [...new Set(candidates.map((t) => String(t.salonId)))];
+  const salons = await Salon.find({ _id: { $in: salonIds } }).select('settings').lean();
+  const salonMap = new Map(salons.map((s) => [String(s._id), s]));
+
+  const nowMs = Date.now();
+  for (const late of candidates) {
+    const salon = salonMap.get(String(late.salonId));
+    const graceMin = getAutoSwapMinutes(salon);
+    const waitedMs = nowMs - new Date(late.waitStartedAt).getTime();
+    if (waitedMs < graceMin * 60 * 1000) continue;
+
+    // Make sure karigar is actually free (not currently busy cutting someone else!)
+    const chairBusy = await Ticket.exists({ salonId: late.salonId, karigarId: late.karigarId, status: 'in_service' });
+    if (chairBusy) continue;
+
+    const next = await Ticket.findOne({
+      salonId: late.salonId,
+      karigarId: late.karigarId,
+      status: 'waiting',
+      queueOrderAt: { $gt: late.queueOrderAt },
+    }).sort({ queueOrderAt: 1 });
+    if (!next) continue;
+
+    await SwapSuggestion.updateMany({ lateTicketId: late._id, status: 'pending' }, { $set: { status: 'dismissed' } });
+    const sw = await SwapSuggestion.create({
+      salonId: late.salonId,
+      karigarId: late.karigarId,
+      lateTicketId: late._id,
+      nextTicketId: next._id,
+      reason: `#${late.tokenNumber} ${late.customerName} did not arrive within ${graceMin} min. Auto-swapped to #${next.tokenNumber} ${next.customerName}.`,
+      distanceKm: late.location?.distanceKm ?? null,
+      waitedMin: graceMin,
+      autoApproveAt: new Date(),
+    });
+    await executeSwapApproval(sw, true);
+  }
+}
+
+// Background Auto-Swap Escalation Sweep (runs every 10 seconds) + 6-hour garbage cleanup
 function startAutoSwapWorker() {
   setInterval(async () => {
     try {
@@ -594,6 +677,7 @@ function startAutoSwapWorker() {
       for (const sw of due) {
         await executeSwapApproval(sw, true);
       }
+      await sweepNoShowAutoSwaps();
     } catch {
       // ignore transient errors
     }
@@ -2020,7 +2104,14 @@ app.post('/api/tickets', auth(['customer', 'owner']), async (req, res) => {
 
   const salon = await Salon.findById(targetSalonId).populate('planId');
   if (!isSalonApproved(salon)) return res.status(404).json({ error: 'Salon unavailable' });
-  if (req.user.role === 'customer' && salon.shopStatus === 'closed') return res.status(400).json({ error: 'Salon is currently closed' });
+  if (req.user.role === 'customer' && salon.shopStatus !== 'open') {
+    return res.status(400).json({
+      error:
+        salon.shopStatus === 'break'
+          ? 'Salon is currently on break. You can book once the salon reopens.'
+          : 'Salon is currently closed. You can book once the salon opens.',
+    });
+  }
 
   const features = getEffectiveFeatures(salon.planId, salon);
   const services = await Service.find({ _id: { $in: serviceIds }, salonId: salon._id, active: true }).lean();
@@ -2109,15 +2200,17 @@ app.post('/api/tickets', auth(['customer', 'owner']), async (req, res) => {
     location: locObj,
   });
 
+  const isChairFreeNow = await notifyIfChairFree(salon, ticket, assignedKarigar);
+
   await Notification.create({
     salonId: salon._id,
     target: 'owner',
     title: effectivePayMethod === 'cash_now' ? `💵 Cash-Now Approval — #${ticket.tokenNumber}` : `New Token #${ticket.tokenNumber}`,
-    body: `${ticket.customerName} — ₹${totalPrice} (${assignedKarigar?.name || 'Auto'})`,
+    body: `${ticket.customerName} — ₹${totalPrice} (${assignedKarigar?.name || 'Auto'})${isChairFreeNow ? ' • Chair FREE!' : ''}`,
     type: effectivePayMethod === 'cash_now' ? 'payment' : 'info',
   });
 
-  broadcast('queue:updated', { salonId: String(salon._id), ticketId: String(ticket._id) });
+  broadcast('queue:updated', { salonId: String(salon._id), ticketId: String(ticket._id), alarm: isChairFreeNow });
   res.status(201).json({ ticket, generatedCredentials });
 });
 
@@ -2135,7 +2228,14 @@ app.post('/api/tickets/batch', auth(['customer', 'owner']), async (req, res) => 
 
     const salon = await Salon.findById(targetSalonId).populate('planId');
     if (!isSalonApproved(salon)) return res.status(404).json({ error: 'Salon unavailable' });
-    if (req.user.role === 'customer' && salon.shopStatus === 'closed') return res.status(400).json({ error: 'Salon is currently closed' });
+    if (req.user.role === 'customer' && salon.shopStatus !== 'open') {
+    return res.status(400).json({
+      error:
+        salon.shopStatus === 'break'
+          ? 'Salon is currently on break. You can book once the salon reopens.'
+          : 'Salon is currently closed. You can book once the salon opens.',
+    });
+  }
 
     const features = getEffectiveFeatures(salon.planId, salon);
     const effectivePayMethod = paymentMethod === 'upi_qr' && !features.onlinePayments ? 'cash_now' : paymentMethod || 'cash';
@@ -2241,6 +2341,7 @@ app.post('/api/tickets/batch', auth(['customer', 'owner']), async (req, res) => 
         queueOrderAt: new Date(baseTime + i * 50),
         location: locObj,
       });
+      await notifyIfChairFree(salon, tk, assignedKarigar);
       createdTickets.push(tk);
     }
 
@@ -2249,6 +2350,7 @@ app.post('/api/tickets/batch', auth(['customer', 'owner']), async (req, res) => 
     }
     await salon.save();
 
+    const anyFreeNow = createdTickets.some((t) => t.alarmSent);
     const tokenListStr = createdTickets.map((t) => `#${t.tokenNumber} ${t.customerName}`).join(', ');
     const grandTotal = createdTickets.reduce((s, t) => s + t.totalPrice, 0);
     await Notification.create({
@@ -2262,7 +2364,7 @@ app.post('/api/tickets/batch', auth(['customer', 'owner']), async (req, res) => 
       type: effectivePayMethod === 'cash_now' ? 'payment' : 'info',
     });
 
-    broadcast('queue:updated', { salonId: String(salon._id), count: createdTickets.length });
+    broadcast('queue:updated', { salonId: String(salon._id), count: createdTickets.length, alarm: anyFreeNow });
     res.status(201).json({ tickets: createdTickets, ticket: createdTickets[0], generatedCredentials });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Batch booking failed' });
@@ -2365,6 +2467,7 @@ app.post('/api/tickets/:id/start', auth(['karigar', 'owner']), async (req, res) 
       const threshold = salon.settings?.distanceThresholdKm ?? 5;
       const isFar = features.smartLocationSwap && dist != null && dist >= threshold;
       nextTicket.notifiedNext = true;
+      nextTicket.swapReason = '';
       nextTicket.waitStartedAt = new Date();
       if (isFar) nextTicket.alarmSent = true;
       await nextTicket.save();
@@ -2373,7 +2476,9 @@ app.post('/api/tickets/:id/start', auth(['karigar', 'owner']), async (req, res) 
         salonId: ticket.salonId,
         target: 'customer',
         targetId: String(nextTicket._id),
-        title: isFar ? `🚨 ALARM: Next Up & ${dist} km Away!` : `🔔 You Are Next! (1 person ahead)`,
+        title: isFar
+          ? `🚨 ALARM: #${nextTicket.tokenNumber} (${nextTicket.customerName}) Next & ${dist} km Away!`
+          : `🔔 #${nextTicket.tokenNumber} (${nextTicket.customerName}) — You Are Next!`,
         body: `Now serving #${ticket.tokenNumber}. Please reach ${salon.name} immediately!`,
         type: isFar ? 'alarm' : 'turn',
       });
@@ -2405,11 +2510,37 @@ app.post('/api/tickets/:id/finish', auth(['karigar', 'owner']), async (req, res)
 
   if (karigar) {
     karigar.totalCuttingsLifetime = (karigar.totalCuttingsLifetime || 0) + 1;
+    const stillBusy = await Ticket.exists({ karigarId: karigar._id, status: 'in_service' });
     if (karigar.status !== 'on_leave' && karigar.status !== 'break') {
-      const stillBusy = await Ticket.exists({ karigarId: karigar._id, status: 'in_service' });
       karigar.status = stillBusy ? 'busy' : 'available';
     }
     await karigar.save();
+
+    // Wake up the next waiting customer (including any previously swapped-behind customer like Aaryan!)
+    if (!stillBusy) {
+      const nextWaiting = await Ticket.findOne({
+        salonId: ticket.salonId,
+        karigarId: karigar._id,
+        status: 'waiting',
+      }).sort({ queueOrderAt: 1, createdAt: 1 });
+
+      if (nextWaiting) {
+        nextWaiting.notifiedNext = true;
+        nextWaiting.alarmSent = true;
+        nextWaiting.swapReason = '';
+        nextWaiting.waitStartedAt = new Date();
+        await nextWaiting.save();
+
+        await Notification.create({
+          salonId: ticket.salonId,
+          target: 'customer',
+          targetId: String(nextWaiting._id),
+          title: `🚨 YOUR TURN NOW: #${nextWaiting.tokenNumber} (${nextWaiting.customerName})`,
+          body: `#${ticket.tokenNumber} is finished! ${karigar.name}'s chair is free — please come to the chair now.`,
+          type: 'alarm',
+        });
+      }
+    }
   }
 
   const empName = karigar?.name || 'Employee';
@@ -2463,8 +2594,10 @@ app.post('/api/tickets/:id/late', auth(['customer']), async (req, res) => {
     }).sort({ queueOrderAt: 1 });
 
     if (nextPerson && !(await SwapSuggestion.exists({ lateTicketId: ticket._id, status: 'pending' }))) {
-      const autoApproveAt = new Date(Date.now() + AUTO_SWAP_MINUTES * 60 * 1000);
-      const reason = `#${ticket.tokenNumber} ${ticket.customerName} is +${ticket.lateRequestedMin}m late. Auto-swaps to #${nextPerson.tokenNumber} in 2 min if no action.`;
+      const salon = await Salon.findById(ticket.salonId).select('settings').lean();
+      const autoMin = getAutoSwapMinutes(salon);
+      const autoApproveAt = new Date(Date.now() + autoMin * 60 * 1000);
+      const reason = `#${ticket.tokenNumber} ${ticket.customerName} is +${ticket.lateRequestedMin}m late. Auto-swaps to #${nextPerson.tokenNumber} in ${autoMin} min if no action.`;
       await SwapSuggestion.create({
         salonId: ticket.salonId,
         karigarId: ticket.karigarId,
@@ -2478,7 +2611,7 @@ app.post('/api/tickets/:id/late', auth(['customer']), async (req, res) => {
       await Notification.create({
         salonId: ticket.salonId,
         target: 'owner',
-        title: `🚨 Admin Alarm: Swap #${ticket.tokenNumber} ↔ #${nextPerson.tokenNumber}? (2m auto)`,
+        title: `🚨 Admin Alarm: Swap #${ticket.tokenNumber} ↔ #${nextPerson.tokenNumber}? (${autoMin}m auto)`,
         body: reason,
         type: 'alarm',
       });
@@ -2524,8 +2657,9 @@ app.post('/api/tickets/:id/location', auth(['customer']), async (req, res) => {
     }).sort({ queueOrderAt: 1 });
 
     if (nextPerson && !(await SwapSuggestion.exists({ lateTicketId: ticket._id, status: 'pending' }))) {
-      const autoApproveAt = new Date(Date.now() + AUTO_SWAP_MINUTES * 60 * 1000);
-      const reason = `#${ticket.tokenNumber} ${ticket.customerName} is ${distanceKm} km away (limit ${threshold} km). Auto-swaps to #${nextPerson.tokenNumber} in 2 min!`;
+      const autoMin = getAutoSwapMinutes(salon);
+      const autoApproveAt = new Date(Date.now() + autoMin * 60 * 1000);
+      const reason = `#${ticket.tokenNumber} ${ticket.customerName} is ${distanceKm} km away (limit ${threshold} km). Auto-swaps to #${nextPerson.tokenNumber} in ${autoMin} min!`;
       await SwapSuggestion.create({
         salonId: ticket.salonId,
         karigarId: ticket.karigarId,
@@ -2538,7 +2672,7 @@ app.post('/api/tickets/:id/location', auth(['customer']), async (req, res) => {
       await Notification.create({
         salonId: ticket.salonId,
         target: 'owner',
-        title: `🚨 Admin Alarm: #${ticket.tokenNumber} is ${distanceKm} km away (2m auto)`,
+        title: `🚨 Admin Alarm: #${ticket.tokenNumber} is ${distanceKm} km away (${autoMin}m auto)`,
         body: reason,
         type: 'alarm',
       });
@@ -2619,7 +2753,33 @@ app.post('/api/tickets/:id/rate-salon', auth(['customer']), async (req, res) => 
   res.json({ ok: true });
 });
 
-// Manual Swap Suggestion (also sets 2-minute auto-approve timer!)
+// Admin Swap IMMEDIATELY anytime (zero waiting!)
+app.post('/api/tickets/:id/swap-now', auth(['owner']), async (req, res) => {
+  const late = await Ticket.findOne({ _id: req.params.id, salonId: req.user.salonId, status: 'waiting' });
+  if (!late || !late.karigarId) return res.status(404).json({ error: 'Waiting ticket not found' });
+  const next = await Ticket.findOne({
+    salonId: late.salonId,
+    karigarId: late.karigarId,
+    status: 'waiting',
+    queueOrderAt: { $gt: late.queueOrderAt },
+  }).sort({ queueOrderAt: 1 });
+  if (!next) return res.status(400).json({ error: 'No waiting customer behind this token to swap' });
+
+  await SwapSuggestion.updateMany({ lateTicketId: late._id, status: 'pending' }, { $set: { status: 'dismissed' } });
+  const sw = await SwapSuggestion.create({
+    salonId: late.salonId,
+    karigarId: late.karigarId,
+    lateTicketId: late._id,
+    nextTicketId: next._id,
+    reason: `Owner swapped #${late.tokenNumber} ${late.customerName} behind #${next.tokenNumber} ${next.customerName}.`,
+    distanceKm: late.location?.distanceKm ?? null,
+    autoApproveAt: new Date(),
+  });
+  await executeSwapApproval(sw, false);
+  res.json({ ok: true, swappedWith: next.tokenNumber });
+});
+
+// Manual Swap Suggestion (uses salon's configured auto-swap wait minutes!)
 app.post('/api/tickets/:id/suggest-swap', auth(['owner']), async (req, res) => {
   const late = await Ticket.findOne({ _id: req.params.id, salonId: req.user.salonId });
   if (!late || !late.karigarId) return res.status(404).json({ error: 'Ticket not found' });
@@ -2631,15 +2791,18 @@ app.post('/api/tickets/:id/suggest-swap', auth(['owner']), async (req, res) => {
   }).sort({ queueOrderAt: 1 });
   if (!next) return res.status(400).json({ error: 'No waiting customer behind this token to swap' });
 
+  const salon = await Salon.findById(late.salonId).select('settings').lean();
+  const autoMin = getAutoSwapMinutes(salon);
+
   if (!(await SwapSuggestion.exists({ lateTicketId: late._id, status: 'pending' }))) {
     await SwapSuggestion.create({
       salonId: late.salonId,
       karigarId: late.karigarId,
       lateTicketId: late._id,
       nextTicketId: next._id,
-      reason: `#${late.tokenNumber} ${late.customerName} has not arrived. Auto-swaps to #${next.tokenNumber} ${next.customerName} in 2 min!`,
+      reason: `#${late.tokenNumber} ${late.customerName} has not arrived. Auto-swaps to #${next.tokenNumber} ${next.customerName} in ${autoMin} min!`,
       distanceKm: late.location?.distanceKm ?? null,
-      autoApproveAt: new Date(Date.now() + AUTO_SWAP_MINUTES * 60 * 1000),
+      autoApproveAt: new Date(Date.now() + autoMin * 60 * 1000),
     });
   }
   broadcast('queue:updated', { salonId: String(late.salonId), alarm: true });
