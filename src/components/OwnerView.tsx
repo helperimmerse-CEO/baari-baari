@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Store,
   Plus,
@@ -61,6 +61,8 @@ interface OwnerData {
   pendingCash: { _id: string; tokenNumber: number; customerName: string; totalPrice: number }[];
   ratedTickets: { _id: string; tokenNumber: number; customerName: string; customerPhone: string; karigarId?: string; rating?: number | null; reviewText?: string; salonRating?: number | null; salonReviewText?: string }[];
   customers: { _id: string; name: string; phone: string; email?: string; isGuest?: boolean; visits: number; totalSpent: number }[];
+  dailySummaries?: { _id: string; date: string; completedCount: number; cancelledCount: number; totalRevenue: number; upiRevenue: number; cashApproved: number; pendingCashAmount: number; byKarigar: { name: string; completedCount: number; revenue: number; commission: number }[] }[];
+  oldTicketCount?: number;
   swaps: { _id: string; reason: string; distanceKm?: number | null; autoApproveAt?: string }[];
   notifications: { _id: string; title: string; body: string; type: string }[];
   stats: { inServiceCount: number; waitingCount: number; completedCount: number; totalRevenue: number; upiRevenue: number; cashApproved: number; pendingCashAmount: number; byKarigar: { karigarId: string; name: string; completedCount: number; lifetimeCount?: number; revenue: number; commission: number }[] };
@@ -95,23 +97,34 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
   const [kEditForm, setKEditForm] = useState({ name: '', phone: '', specialty: '', commissionPercent: '30', leaveBalance: '12', newPin: '' });
   const [salonForm, setSalonForm] = useState({ name: '', ownerName: '', phone: '', city: '', address: '', openTime: '09:00', closeTime: '21:00' });
   const [hForm, setHForm] = useState({ date: getTodayStr(), name: '' });
-  const [wForm, setWForm] = useState({ name: '', phone: '', source: 'walk_in', karigarId: '', paymentMethod: 'cash', serviceIds: [] as string[] });
+  const [wForm, setWForm] = useState({ name: '', phone: '', source: 'walk_in', paymentMethod: 'cash' });
+  const [wMembers, setWMembers] = useState<{ id: string; category: 'Man' | 'Woman' | 'Child' | 'Senior'; label: string; karigarId: string; serviceIds: string[] }[]>([
+    { id: 'wm_1', category: 'Man', label: '', karigarId: '', serviceIds: [] },
+  ]);
+  const [cleaning, setCleaning] = useState(false);
+  const salonFormInitRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
       const res = await api<OwnerData>('/api/owner/dashboard');
       setData(res);
-      setSalonForm({
-        name: res.salon.name || '',
-        ownerName: res.salon.ownerName || '',
-        phone: res.salon.phone || '',
-        city: res.salon.city || '',
-        address: res.salon.address || '',
-        openTime: res.salon.settings?.openTime || '09:00',
-        closeTime: res.salon.settings?.closeTime || '21:00',
-      });
+      if (!salonFormInitRef.current) {
+        salonFormInitRef.current = true;
+        setSalonForm({
+          name: res.salon.name || '',
+          ownerName: res.salon.ownerName || '',
+          phone: res.salon.phone || '',
+          city: res.salon.city || '',
+          address: res.salon.address || '',
+          openTime: res.salon.settings?.openTime || '09:00',
+          closeTime: res.salon.settings?.closeTime || '21:00',
+        });
+      }
     } catch (err) {
-      showToast((err as Error).message, 'err');
+      const msg = (err as Error).message || '';
+      if (!msg.toLowerCase().includes('link expired')) {
+        showToast(msg, 'err');
+      }
     }
   }, [showToast]);
 
@@ -169,6 +182,24 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
       const res = await api<{ generatedPassword: string; phone: string; name: string }>(`/api/owner/customers/${customerId}/reset-password`, { method: 'POST' });
       const loginUrl = `${window.location.origin}/?salon=${data?.salon.slug}`;
       setCreatedCreds({ name: res.name, phone: res.phone, password: res.generatedPassword, loginUrl });
+    } catch (err) {
+      showToast((err as Error).message, 'err');
+    }
+  };
+
+  const handleDeleteCustomer = async (c: OwnerData['customers'][number]) => {
+    const confirmed = window.confirm(
+      t(
+        lang,
+        `Remove customer "${c.name}" (${c.phone}) from your salon? Any active waiting token for them will also be deleted.`,
+        `क्या ग्राहक "${c.name}" (${c.phone}) को अपने सैलून से हटाना है? उनकी वेटिंग टिकट भी हट जाएगी।`
+      )
+    );
+    if (!confirmed) return;
+    try {
+      await api(`/api/owner/customers/${c._id}`, { method: 'DELETE' });
+      showToast(t(lang, 'Customer deleted from your salon', 'ग्राहक हटा दिया गया'), 'ok');
+      load();
     } catch (err) {
       showToast((err as Error).message, 'err');
     }
@@ -291,13 +322,17 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
   const bookWalkIn = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await api<{ generatedCredentials?: { phone: string; password: string; loginUrl: string } | null }>('/api/tickets', {
+      const res = await api<{ tickets?: { _id: string }[]; generatedCredentials?: { phone: string; password: string; loginUrl: string } | null }>('/api/tickets/batch', {
         method: 'POST',
         body: JSON.stringify({
           customerName: wForm.name || 'Walk-in Guest',
           customerPhone: wForm.phone,
-          serviceIds: wForm.serviceIds,
-          karigarId: wForm.karigarId || null,
+          members: wMembers.map((m, i) => ({
+            label: m.label.trim() || (i === 0 ? wForm.name || 'Walk-in Guest' : `${m.category} ${i + 1}`),
+            category: m.category,
+            serviceIds: m.serviceIds,
+            karigarId: m.karigarId || null,
+          })),
           source: wForm.source,
           paymentMethod: wForm.paymentMethod,
         }),
@@ -305,12 +340,30 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
       if (res.generatedCredentials) {
         setCreatedCreds({ name: wForm.name || 'Customer', ...res.generatedCredentials });
       }
-      setWForm({ name: '', phone: '', source: 'walk_in', karigarId: '', paymentMethod: 'cash', serviceIds: [] });
+      setWForm({ name: '', phone: '', source: 'walk_in', paymentMethod: 'cash' });
+      setWMembers([{ id: `wm_${Date.now()}`, category: 'Man', label: '', karigarId: '', serviceIds: [] }]);
       setTab('queue');
-      showToast(t(lang, 'Token issued!', 'टोकन जारी हो गया!'), 'ok');
+      const count = res.tickets?.length || 1;
+      showToast(t(lang, `${count} token${count > 1 ? 's' : ''} issued!`, `${count} टोकन जारी हो गए!`), 'ok');
       load();
     } catch (err) {
       showToast((err as Error).message, 'err');
+    }
+  };
+
+  const handleCleanupOldData = async () => {
+    setCleaning(true);
+    try {
+      const res = await api<{ deletedTickets: number; deletedSwaps: number; deletedNotifications: number; deletedEmailLogs: number }>('/api/owner/cleanup', { method: 'POST' });
+      showToast(
+        `Cleaned ${res.deletedTickets} old tokens, ${res.deletedSwaps} swaps, ${res.deletedNotifications} alerts! Customers, cash flow & ratings kept safe.`,
+        'ok'
+      );
+      load();
+    } catch (err) {
+      showToast((err as Error).message, 'err');
+    } finally {
+      setCleaning(false);
     }
   };
 
@@ -562,41 +615,92 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
         </div>
       )}
 
-      {/* ==================== WALK-IN ==================== */}
+      {/* ==================== WALK-IN (SINGLE / FAMILY MULTI-TOKEN) ==================== */}
       {tab === 'walkin' && (
         <form onSubmit={bookWalkIn} className="card-warm rounded-3xl p-5 max-w-2xl space-y-4">
-          <h2 className="font-extrabold text-lg">Add Walk-in / Phone Booking</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-extrabold text-lg">Add Walk-in / Family Tokens ({wMembers.length})</h2>
+            <button
+              type="button"
+              onClick={() => setWMembers((prev) => [...prev, { id: `wm_${Date.now()}_${prev.length}`, category: 'Child', label: '', karigarId: '', serviceIds: [] }])}
+              className="px-3 py-1.5 rounded-xl bg-stone-900 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Person / Child
+            </button>
+          </div>
           {data.services.length === 0 ? (
             <div className="text-xs text-amber-800 bg-amber-50 p-3 rounded-xl">Please add services first in the Services tab.</div>
           ) : (
             <>
               <div className="grid sm:grid-cols-2 gap-3">
-                <input required value={wForm.name} onChange={(e) => setWForm({ ...wForm, name: e.target.value })} placeholder="Customer Name" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                <input required value={wForm.name} onChange={(e) => setWForm({ ...wForm, name: e.target.value })} placeholder="Customer / Family Head Name" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <input required pattern="[0-9]{10,}" value={wForm.phone} onChange={(e) => setWForm({ ...wForm, phone: e.target.value })} placeholder="10-digit Mobile (for Call/WhatsApp)" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
               </div>
-              <div className="flex flex-wrap gap-2">
-                {data.services.map((s) => {
-                  const on = wForm.serviceIds.includes(s._id);
-                  return (
-                    <button
-                      type="button"
-                      key={s._id}
-                      onClick={() => setWForm({ ...wForm, serviceIds: on ? wForm.serviceIds.filter((x) => x !== s._id) : [...wForm.serviceIds, s._id] })}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${on ? 'bg-orange-50 border-[#C2410C] text-[#C2410C]' : 'bg-white border-stone-200'}`}
-                    >
-                      {s.name} • ₹{s.price}
-                    </button>
-                  );
-                })}
+
+              <div className="space-y-3">
+                {wMembers.map((m, idx) => (
+                  <div key={m.id} className="p-3.5 rounded-2xl bg-[#FAF7F2] border border-stone-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#C2410C]">Person {idx + 1}</span>
+                      {wMembers.length > 1 && (
+                        <button type="button" onClick={() => setWMembers((prev) => prev.filter((x) => x.id !== m.id))} className="text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                      )}
+                    </div>
+                    <div className="grid sm:grid-cols-3 gap-2">
+                      <select
+                        value={m.category}
+                        onChange={(e) => setWMembers((prev) => prev.map((x) => x.id === m.id ? { ...x, category: e.target.value as 'Man' | 'Woman' | 'Child' | 'Senior' } : x))}
+                        className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white text-xs font-bold"
+                      >
+                        <option value="Man">Man</option>
+                        <option value="Woman">Woman</option>
+                        <option value="Child">Child</option>
+                        <option value="Senior">Senior</option>
+                      </select>
+                      <input
+                        value={m.label}
+                        onChange={(e) => setWMembers((prev) => prev.map((x) => x.id === m.id ? { ...x, label: e.target.value } : x))}
+                        placeholder={`Label (optional, e.g. ${m.category === 'Child' ? 'Beta' : 'Name'})`}
+                        className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white text-xs"
+                      />
+                      <select
+                        value={m.karigarId}
+                        onChange={(e) => setWMembers((prev) => prev.map((x) => x.id === m.id ? { ...x, karigarId: e.target.value } : x))}
+                        className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white text-xs font-semibold"
+                      >
+                        <option value="">Fastest Available (Auto)</option>
+                        {data.karigars.filter((k) => k.status !== 'on_leave').map((k) => <option key={k._id} value={k._id}>{k.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {data.services.map((s) => {
+                        const on = m.serviceIds.includes(s._id);
+                        return (
+                          <button
+                            type="button"
+                            key={s._id}
+                            onClick={() =>
+                              setWMembers((prev) =>
+                                prev.map((x) =>
+                                  x.id === m.id ? { ...x, serviceIds: on ? x.serviceIds.filter((id) => id !== s._id) : [...x.serviceIds, s._id] } : x
+                                )
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${on ? 'bg-orange-50 border-[#C2410C] text-[#C2410C]' : 'bg-white border-stone-200'}`}
+                          >
+                            {s.name} • ₹{s.price}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="grid sm:grid-cols-3 gap-2">
+
+              <div className="grid sm:grid-cols-2 gap-2">
                 <select value={wForm.source} onChange={(e) => setWForm({ ...wForm, source: e.target.value })} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-xs font-semibold">
                   <option value="walk_in">Walk-in</option>
                   <option value="phone">Phone Call</option>
-                </select>
-                <select value={wForm.karigarId} onChange={(e) => setWForm({ ...wForm, karigarId: e.target.value })} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-xs font-semibold">
-                  <option value="">Fastest Available (Auto)</option>
-                  {data.karigars.filter((k) => k.status !== 'on_leave').map((k) => <option key={k._id} value={k._id}>{k.name}</option>)}
                 </select>
                 <select value={wForm.paymentMethod} onChange={(e) => setWForm({ ...wForm, paymentMethod: e.target.value })} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-xs font-semibold">
                   <option value="cash">Cash Later</option>
@@ -604,8 +708,8 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                   <option value="upi_qr">UPI Paid</option>
                 </select>
               </div>
-              <button disabled={wForm.serviceIds.length === 0} type="submit" className="px-6 py-3 rounded-xl bg-[#C2410C] text-white font-bold text-sm cursor-pointer disabled:opacity-40">
-                Issue Token
+              <button disabled={wMembers.some((m) => m.serviceIds.length === 0)} type="submit" className="px-6 py-3 rounded-xl bg-[#C2410C] text-white font-bold text-sm cursor-pointer disabled:opacity-40">
+                Issue {wMembers.length} Token{wMembers.length > 1 ? 's' : ''}
               </button>
             </>
           )}
@@ -665,6 +769,7 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                             <button onClick={() => { copyText(bookingUrl); showToast('Salon invite link copied!', 'ok'); }} className="px-2 py-1 rounded-lg bg-orange-50 text-[#C2410C] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"><Copy className="w-3 h-3" /> Invite</button>
                             <a href={buildWhatsAppLink(c.phone, inviteMsg)} target="_blank" rel="noreferrer" className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold inline-flex items-center gap-1"><MessageCircle className="w-3 h-3" /> WA</a>
                             <button onClick={() => resetCustomerPassword(c._id)} className="px-2 py-1 rounded-lg bg-stone-900 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"><KeyRound className="w-3 h-3" /> PIN/Pass</button>
+                            <button onClick={() => handleDeleteCustomer(c)} className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer" title="Delete customer"><Trash2 className="w-3.5 h-3.5" /></button>
                           </div>
                         </td>
                       </tr>
@@ -701,6 +806,42 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                   {features.commissionTracker && <Bar dataKey="commission" name="Commission" fill="#0F766E" radius={[6, 6, 0, 0]} />}
                 </BarChart>
               </ResponsiveContainer>
+            </div>
+          )}
+
+          {/* Permanent Archived Daily Cash Flow & Commission (survives garbage token cleanup!) */}
+          {(data.dailySummaries?.length || 0) > 0 && (
+            <div className="card-warm rounded-2xl p-4 space-y-2.5 overflow-x-auto">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-stone-900">Archived Daily Cash Flow &amp; Staff Commission</h3>
+                <span className="text-[11px] text-emerald-700 font-semibold">Saved permanently ✓</span>
+              </div>
+              <table className="w-full text-xs min-w-[600px]">
+                <thead>
+                  <tr className="border-b border-stone-200 text-left text-[10px] uppercase text-stone-500">
+                    <th className="py-2 pr-3">Date</th>
+                    <th className="py-2 px-3">Done</th>
+                    <th className="py-2 px-3">Revenue</th>
+                    <th className="py-2 px-3">UPI</th>
+                    <th className="py-2 px-3">Cash</th>
+                    <th className="py-2 pl-3">Staff Commission</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {data.dailySummaries!.map((ds) => (
+                    <tr key={ds._id}>
+                      <td className="py-2 pr-3 font-bold">{ds.date}</td>
+                      <td className="py-2 px-3">{ds.completedCount}</td>
+                      <td className="py-2 px-3 font-bold text-[#C2410C]">{formatMoney(ds.totalRevenue)}</td>
+                      <td className="py-2 px-3">{formatMoney(ds.upiRevenue)}</td>
+                      <td className="py-2 px-3 text-emerald-700 font-semibold">{formatMoney(ds.cashApproved)}</td>
+                      <td className="py-2 pl-3 text-stone-600">
+                        {(ds.byKarigar || []).map((b) => `${b.name}: ${b.completedCount} (${formatMoney(b.commission)})`).join(' • ') || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -947,6 +1088,20 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
                 <span className="font-semibold">UPI ID (for QR Advance Payments)</span>
                 <input defaultValue={salon.settings.upiId} onBlur={(e) => action('/api/owner/salon', 'PATCH', { settings: { upiId: e.target.value } }, 'Saved')} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
               </label>
+              <div className="pt-2 border-t border-stone-200 space-y-2">
+                <div className="text-[11px] text-stone-500">
+                  Auto-cleanup runs daily to delete old finished tokens while keeping <b>Customers, Cash Flow, Ratings &amp; Employee Commissions</b> safe.
+                  {data.oldTicketCount ? <b className="text-[#C2410C]"> ({data.oldTicketCount} old tokens ready to clean)</b> : null}
+                </div>
+                <button
+                  type="button"
+                  disabled={cleaning}
+                  onClick={handleCleanupOldData}
+                  className="w-full py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 border border-stone-300 text-stone-800 font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {cleaning ? 'Cleaning old data...' : 'Clean Old Tokens Now (Keep Cash & Ratings)'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

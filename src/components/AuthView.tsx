@@ -44,6 +44,7 @@ interface Props {
   initialRole?: UserRole;
   initialSalonSlug?: string | null;
   isQrScan?: boolean;
+  initialError?: string;
   onAuthenticated: (user: AuthUser) => void;
   onOpenSalonUrl: (slug: string) => void;
 }
@@ -54,6 +55,7 @@ export const AuthView: React.FC<Props> = ({
   initialRole = 'customer',
   initialSalonSlug,
   isQrScan = false,
+  initialError = '',
   onAuthenticated,
   onOpenSalonUrl,
 }) => {
@@ -65,9 +67,13 @@ export const AuthView: React.FC<Props> = ({
   const [plans, setPlans] = useState<Plan[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
   const [pendingMsg, setPendingMsg] = useState('');
   const [showPass, setShowPass] = useState(false);
+
+  useEffect(() => {
+    if (initialError) setError(initialError);
+  }, [initialError]);
 
   // Login inputs
   const [identifier, setIdentifier] = useState('');
@@ -141,6 +147,45 @@ export const AuthView: React.FC<Props> = ({
     try {
       const pos = await captureCurrentPosition();
       setGps(pos);
+      // Free OpenStreetMap Nominatim reverse geocoding (no API key, free forever)
+      try {
+        const resp = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${pos.lat}&lon=${pos.lng}&addressdetails=1`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (resp.ok) {
+          const geo = (await resp.json()) as {
+            display_name?: string;
+            address?: {
+              city?: string;
+              town?: string;
+              village?: string;
+              suburb?: string;
+              county?: string;
+              state_district?: string;
+              road?: string;
+              neighbourhood?: string;
+            };
+          };
+          const detectedCity =
+            geo.address?.city ||
+            geo.address?.town ||
+            geo.address?.village ||
+            geo.address?.state_district ||
+            geo.address?.county ||
+            '';
+          if (geo.display_name) {
+            setOwnerAddress(geo.display_name);
+          } else if (geo.address?.road) {
+            setOwnerAddress([geo.address.road, geo.address.suburb, detectedCity].filter(Boolean).join(', '));
+          }
+          if (detectedCity) {
+            setOwnerCity(detectedCity);
+          }
+        }
+      } catch {
+        // GPS coordinates are still saved; owner can type address manually
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -176,19 +221,34 @@ export const AuthView: React.FC<Props> = ({
         setToken(res.token);
         onAuthenticated(res.user);
       } else if (role === 'owner' && mode === 'signup') {
+        if (!ownerEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail.trim())) {
+          setError('Please enter a valid mandatory owner email address.');
+          setLoading(false);
+          return;
+        }
+        if (ownerPhone.replace(/\D/g, '').length < 10) {
+          setError('Please enter a valid mandatory 10-digit mobile number.');
+          setLoading(false);
+          return;
+        }
+        if (!gps) {
+          setError('Please capture your salon’s live GPS location before submitting the approval request.');
+          setLoading(false);
+          return;
+        }
         const res = await api<{ pending: boolean; message: string }>('/api/auth/register-owner', {
           method: 'POST',
           body: JSON.stringify({
             salonName,
             ownerName,
-            email: ownerEmail,
-            phone: ownerPhone,
+            email: ownerEmail.trim(),
+            phone: ownerPhone.trim(),
             password,
             city: ownerCity,
             address: ownerAddress,
             planCode: selectedPlan,
-            lat: gps?.lat,
-            lng: gps?.lng,
+            lat: gps.lat,
+            lng: gps.lng,
           }),
         });
         setPendingMsg(res.message);
@@ -199,6 +259,7 @@ export const AuthView: React.FC<Props> = ({
         setOwnerCity('');
         setOwnerAddress('');
         setPassword('');
+        setGps(null);
       } else {
         const res = await api<{ token: string; user: AuthUser }>('/api/auth/login', {
           method: 'POST',
@@ -424,25 +485,50 @@ export const AuthView: React.FC<Props> = ({
                       Submit a request — Super Admin will call or send your payment link/QR, then email you once approved!
                     </p>
                     <div className="grid sm:grid-cols-2 gap-3">
-                      <input required value={salonName} onChange={(e) => setSalonName(e.target.value)} placeholder="Salon Name" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Owner Full Name" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input required type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="Owner Email (for approval mail)" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input required value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="Phone Number" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input required value={ownerCity} onChange={(e) => setOwnerCity(e.target.value)} placeholder="City / Town" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input value={ownerAddress} onChange={(e) => setOwnerAddress(e.target.value)} placeholder="Shop Address" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required value={salonName} onChange={(e) => setSalonName(e.target.value)} placeholder="Salon Name *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Owner Full Name *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="Owner Email (mandatory) *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required type="tel" pattern="[0-9]{10,}" title="Enter valid 10-digit phone number" value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="Phone Number (10 digits) *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required value={ownerCity} onChange={(e) => setOwnerCity(e.target.value)} placeholder="City / Town *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <div className="flex gap-1.5">
+                        <input required value={ownerAddress} onChange={(e) => setOwnerAddress(e.target.value)} placeholder="Shop Address (manual or GPS) *" className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                        <button
+                          type="button"
+                          onClick={handleCaptureGps}
+                          disabled={gpsBusy}
+                          title="Use current GPS location to auto-fill address"
+                          className="shrink-0 px-2.5 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          {gpsBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5 text-orange-400" />}
+                          <span className="hidden sm:inline">Use GPS</span>
+                        </button>
+                      </div>
                     </div>
                     <div className="grid sm:grid-cols-2 gap-3">
                       <select value={selectedPlan} onChange={(e) => setSelectedPlan(e.target.value)} className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm font-semibold">
                         {plans.map((p) => <option key={p._id} value={p.code}>{p.name} — {p.priceMonthly === 0 ? 'Free' : `₹${p.priceMonthly}/mo`}</option>)}
                       </select>
                       <div className="relative">
-                        <input required type={showPass ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Create Password" className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm pr-10" />
+                        <input required type={showPass ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Create Password *" className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm pr-10" />
                         <button type="button" onClick={() => setShowPass(!showPass)} className="absolute right-3 top-2.5 text-stone-400 cursor-pointer">{showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}</button>
                       </div>
                     </div>
-                    <button type="button" onClick={handleCaptureGps} className={`w-full py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${gps ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-stone-300 text-stone-700'}`}>
-                      <MapPin className="w-4 h-4 text-[#C2410C]" />
-                      {gpsBusy ? 'Capturing GPS...' : gps ? `Salon GPS Saved (${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}) ✓` : 'Capture Salon Live GPS Location'}
+                    <button
+                      type="button"
+                      onClick={handleCaptureGps}
+                      disabled={gpsBusy}
+                      className={`w-full py-2.5 rounded-xl border-2 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${
+                        gps
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                          : 'bg-amber-50 border-amber-400 text-amber-950 hover:bg-amber-100'
+                      }`}
+                    >
+                      {gpsBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className={`w-4 h-4 ${gps ? 'text-emerald-600' : 'text-[#C2410C]'}`} />}
+                      {gpsBusy
+                        ? 'Capturing Live GPS & Auto-filling Address...'
+                        : gps
+                        ? `Live Salon GPS Captured (${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}) ✓`
+                        : 'Use Current Location (Mandatory GPS Capture) *'}
                     </button>
                   </>
                 )}

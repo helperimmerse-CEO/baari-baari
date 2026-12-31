@@ -34,39 +34,144 @@ export function playChime(type: 'turn' | 'alarm' | 'soft' = 'soft') {
   }
 }
 
-/** Speak loud turn announcement FIRST in Hindi, THEN in English */
-export function speakBilingualAlert(stage: 'next' | 'now', tokenNumber?: number) {
-  playChime(stage === 'now' ? 'alarm' : 'turn');
+let cachedVoices: SpeechSynthesisVoice[] = [];
+let englishFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+function refreshVoices() {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      cachedVoices = window.speechSynthesis.getVoices() || [];
+    }
+  } catch {
+    // ignore
+  }
+}
+
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  refreshVoices();
+  try {
+    window.speechSynthesis.onvoiceschanged = refreshVoices;
+  } catch {
+    // ignore
+  }
+}
+
+function pickVoice(langPrefix: string): SpeechSynthesisVoice | undefined {
+  if (!cachedVoices.length) refreshVoices();
+  return (
+    cachedVoices.find((v) => v.lang.toLowerCase() === langPrefix.toLowerCase()) ||
+    cachedVoices.find((v) => v.lang.toLowerCase().startsWith(langPrefix.slice(0, 2).toLowerCase()))
+  );
+}
+
+/** Call once on a button tap on mobile browsers to unlock instant audio/TTS */
+export function unlockSpeechAudio() {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.resume();
+      const silent = new SpeechSynthesisUtterance('');
+      silent.volume = 0;
+      window.speechSynthesis.speak(silent);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Immediately stop any active spoken alert */
+export function stopSpeechAlert() {
+  if (englishFallbackTimer) {
+    clearTimeout(englishFallbackTimer);
+    englishFallbackTimer = null;
+  }
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface BilingualAlertOptions {
+  stage: 'waiting' | 'next' | 'now';
+  tokenNumber: number;
+  tokenName?: string;
+  nowServingToken?: number | null;
+  peopleAhead?: number;
+  waitMin?: number;
+}
+
+/** Speak fast, clear turn announcement FIRST in Hindi, THEN in English — includes token name & currently cutting token */
+export function speakBilingualAlert(
+  stageOrOpts: 'waiting' | 'next' | 'now' | BilingualAlertOptions,
+  tokenNumberArg?: number
+) {
+  const opts: BilingualAlertOptions =
+    typeof stageOrOpts === 'string'
+      ? { stage: stageOrOpts, tokenNumber: tokenNumberArg ?? 0 }
+      : stageOrOpts;
+  const { stage, tokenNumber, tokenName, nowServingToken, peopleAhead = 0, waitMin = 0 } = opts;
+
+  playChime(stage === 'now' ? 'alarm' : stage === 'next' ? 'turn' : 'soft');
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
+    stopSpeechAlert();
+    window.speechSynthesis.resume();
 
-    const hiText =
-      stage === 'now'
-        ? `ध्यान दें। टोकन नंबर ${tokenNumber ?? ''} — आपका नंबर आ गया है! कृपया तुरंत कुर्सी पर पहुँचें।`
-        : `ध्यान दें। टोकन नंबर ${tokenNumber ?? ''} — सिर्फ एक ग्राहक के बाद आपका नंबर आने वाला है। कृपया सैलून पहुँचें।`;
-    const enText =
-      stage === 'now'
-        ? `Attention. Token number ${tokenNumber ?? ''} — it is your turn now! Please proceed to the chair immediately.`
-        : `Attention. Token number ${tokenNumber ?? ''} — your turn is next, after just one customer. Please reach the salon.`;
+    const cleanName = tokenName ? tokenName.replace(/[()]/g, ' ').trim() : '';
+    const nameHi = cleanName ? `, ${cleanName}` : '';
+    const nameEn = cleanName ? `, ${cleanName}` : '';
+    const servingHi = nowServingToken ? ` अभी टोकन नंबर ${nowServingToken} की कटिंग चल रही है।` : '';
+    const servingEn = nowServingToken ? ` Now cutting token ${nowServingToken}.` : '';
+
+    let hiText = '';
+    let enText = '';
+
+    if (stage === 'now') {
+      hiText = `टोकन नंबर ${tokenNumber}${nameHi} — आपका नंबर आ गया है! तुरंत कुर्सी पर पहुँचें।${servingHi}`;
+      enText = `Token ${tokenNumber}${nameEn} — your turn NOW! Proceed to the chair.${servingEn}`;
+    } else if (stage === 'next') {
+      hiText = `टोकन नंबर ${tokenNumber}${nameHi} — अगला नंबर आपका है!${servingHi} तैयार रहें।`;
+      enText = `Token ${tokenNumber}${nameEn} — you are NEXT!${servingEn} Get ready.`;
+    } else {
+      hiText = `टोकन नंबर ${tokenNumber}${nameHi} — ${peopleAhead} लोग आगे हैं, लगभग ${waitMin} मिनट।${servingHi}`;
+      enText = `Token ${tokenNumber}${nameEn} — ${peopleAhead} ahead, about ${waitMin} min.${servingEn}`;
+    }
 
     const hiUtter = new SpeechSynthesisUtterance(hiText);
     hiUtter.lang = 'hi-IN';
-    hiUtter.rate = 0.95;
+    const hiVoice = pickVoice('hi-IN');
+    if (hiVoice) hiUtter.voice = hiVoice;
+    hiUtter.rate = 1.1;
     hiUtter.volume = 1;
 
     const enUtter = new SpeechSynthesisUtterance(enText);
     enUtter.lang = 'en-IN';
-    enUtter.rate = 0.95;
+    const enVoice = pickVoice('en-IN');
+    if (enVoice) enUtter.voice = enVoice;
+    enUtter.rate = 1.12;
     enUtter.volume = 1;
 
-    hiUtter.onend = () => {
+    let enStarted = false;
+    const playEnglish = () => {
+      if (enStarted) return;
+      enStarted = true;
+      if (englishFallbackTimer) {
+        clearTimeout(englishFallbackTimer);
+        englishFallbackTimer = null;
+      }
       try {
         window.speechSynthesis.speak(enUtter);
       } catch {
         // ignore
       }
     };
+
+    hiUtter.onend = playEnglish;
+    hiUtter.onerror = playEnglish;
+    // Fallback if mobile browser fails to emit onend quickly
+    englishFallbackTimer = setTimeout(playEnglish, 5500);
     window.speechSynthesis.speak(hiUtter);
   } catch {
     // ignore speech synthesis restrictions

@@ -29,7 +29,10 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
       const res = await api<KarigarDash>('/api/karigar/dashboard');
       setData(res);
     } catch (err) {
-      showToast((err as Error).message, 'err');
+      const msg = (err as Error).message || '';
+      if (!msg.toLowerCase().includes('link expired')) {
+        showToast(msg, 'err');
+      }
     }
   }, [showToast]);
 
@@ -43,7 +46,10 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
       showToast(t(lang, 'Status updated', 'स्टेटस अपडेट हुआ'), 'ok');
       load();
     } catch (err) {
-      showToast((err as Error).message, 'err');
+      const msg = (err as Error).message || '';
+      if (!msg.toLowerCase().includes('link expired')) {
+        showToast(msg, 'err');
+      }
     }
   };
 
@@ -53,7 +59,10 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
       showToast(act === 'start' ? 'Service started — next customer alerted!' : 'Service completed — owner notified & customer prompted to rate!', 'ok');
       load();
     } catch (err) {
-      showToast((err as Error).message, 'err');
+      const msg = (err as Error).message || '';
+      if (!msg.toLowerCase().includes('link expired')) {
+        showToast(msg, 'err');
+      }
     }
   };
 
@@ -65,7 +74,10 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
       showToast(t(lang, 'Leave request sent to owner', 'छुट्टी का आवेदन मालिक को भेजा गया'), 'ok');
       load();
     } catch (err) {
-      showToast((err as Error).message, 'err');
+      const msg = (err as Error).message || '';
+      if (!msg.toLowerCase().includes('link expired')) {
+        showToast(msg, 'err');
+      }
     }
   };
 

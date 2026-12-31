@@ -1,5 +1,11 @@
 const TOKEN_KEY = 'baari_live_jwt';
 
+let onSalonPausedHandler: ((message: string) => void) | null = null;
+
+export function setOnSalonPausedHandler(fn: ((message: string) => void) | null) {
+  onSalonPausedHandler = fn;
+}
+
 export function getToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -37,14 +43,22 @@ export async function api<T = unknown>(
     data = { error: text || 'Unexpected server response' };
   }
   if (!res.ok) {
-    const errMsg = (data as { error?: string })?.error || `Request failed (${res.status})`;
+    const payload = data as { error?: string; code?: string };
+    const errMsg = payload?.error || `Request failed (${res.status})`;
+    if (
+      res.status === 403 &&
+      (payload?.code === 'SALON_PAUSED' || errMsg.toLowerCase().includes('link expired')) &&
+      onSalonPausedHandler &&
+      !path.startsWith('/api/auth/login')
+    ) {
+      onSalonPausedHandler(errMsg);
+    }
     throw new Error(errMsg);
   }
   return data as T;
 }
 
 export function subscribeRealtime(onEvent: (event: string, payload: unknown) => void): () => void {
-  let sseConnected = false;
   let es: EventSource | null = null;
   try {
     es = new EventSource('/api/events');
@@ -55,28 +69,34 @@ export function subscribeRealtime(onEvent: (event: string, payload: unknown) => 
         onEvent(name, {});
       }
     };
-    es.addEventListener('connected', () => {
-      sseConnected = true;
-    });
     es.addEventListener('queue:updated', handler('queue:updated'));
     es.addEventListener('salon:updated', handler('salon:updated'));
+    es.addEventListener('salon:paused', handler('salon:paused'));
     es.addEventListener('plans:updated', handler('plans:updated'));
     es.onerror = () => {
-      sseConnected = false;
+      // silent fallback polling always keeps UI fresh
     };
   } catch {
-    sseConnected = false;
+    // silent fallback polling always keeps UI fresh
   }
 
-  // Fallback polling for serverless hosts (e.g. Vercel) where long-lived SSE closes
+  // Always poll every 2s while tab is visible (fast voice alerts + Vercel serverless safe!)
   const poll = setInterval(() => {
-    if (!sseConnected && document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible') {
       onEvent('poll', {});
     }
-  }, 8000);
+  }, 2000);
+
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') {
+      onEvent('poll', {});
+    }
+  };
+  document.addEventListener('visibilitychange', onVisible);
 
   return () => {
     clearInterval(poll);
+    document.removeEventListener('visibilitychange', onVisible);
     try {
       es?.close();
     } catch {

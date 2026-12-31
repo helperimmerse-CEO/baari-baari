@@ -85,6 +85,7 @@ const SalonSchema = new mongoose.Schema(
     trialEndsAt: { type: Date, default: null },
     renewalDate: { type: Date, default: null },
     tokenCounter: { type: Number, default: 0 },
+    lastTokenDate: { type: String, default: '' }, // YYYY-MM-DD (IST) for daily reset to #1
     totalBookingsLifetime: { type: Number, default: 0 },
     // Public Salon Rating (shown on main website & salon page!)
     salonRatingAvg: { type: Number, default: 0 },
@@ -267,6 +268,65 @@ const EmailLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Compact permanent daily cash flow + employee commission ledger (survives ticket cleanup!)
+const DailySummarySchema = new mongoose.Schema(
+  {
+    salonId: { type: mongoose.Schema.Types.ObjectId, ref: 'Salon', required: true },
+    date: { type: String, required: true }, // YYYY-MM-DD (IST)
+    completedCount: { type: Number, default: 0 },
+    cancelledCount: { type: Number, default: 0 },
+    totalRevenue: { type: Number, default: 0 },
+    upiRevenue: { type: Number, default: 0 },
+    cashApproved: { type: Number, default: 0 },
+    pendingCashAmount: { type: Number, default: 0 },
+    byKarigar: [
+      {
+        karigarId: { type: mongoose.Schema.Types.ObjectId, ref: 'Karigar', default: null },
+        name: { type: String, default: '' },
+        completedCount: { type: Number, default: 0 },
+        revenue: { type: Number, default: 0 },
+        commission: { type: Number, default: 0 },
+      },
+    ],
+  },
+  { timestamps: true }
+);
+DailySummarySchema.index({ salonId: 1, date: 1 }, { unique: true });
+
+// Permanent compact feedback/rating archive (survives ticket cleanup!)
+const FeedbackSchema = new mongoose.Schema(
+  {
+    salonId: { type: mongoose.Schema.Types.ObjectId, ref: 'Salon', required: true, index: true },
+    ticketId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+    tokenNumber: { type: Number, default: 0 },
+    karigarId: { type: mongoose.Schema.Types.ObjectId, ref: 'Karigar', default: null, index: true },
+    customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    customerName: { type: String, default: '' },
+    customerPhone: { type: String, default: '' },
+    servicesSummary: { type: String, default: '' },
+    rating: { type: Number, min: 1, max: 5, default: null },
+    reviewText: { type: String, default: '' },
+    ratedAt: { type: Date, default: null },
+    salonRating: { type: Number, min: 1, max: 5, default: null },
+    salonReviewText: { type: String, default: '' },
+    salonRatedAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+// Permanent per-salon customer lifetime visit & spend counters (survives ticket cleanup!)
+const CustomerSalonStatSchema = new mongoose.Schema(
+  {
+    salonId: { type: mongoose.Schema.Types.ObjectId, ref: 'Salon', required: true },
+    customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    visits: { type: Number, default: 0 },
+    totalSpent: { type: Number, default: 0 },
+    lastVisitAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+CustomerSalonStatSchema.index({ salonId: 1, customerId: 1 }, { unique: true });
+
 export const Plan = mongoose.models.Plan || mongoose.model('Plan', PlanSchema);
 export const User = mongoose.models.User || mongoose.model('User', UserSchema);
 export const Salon = mongoose.models.Salon || mongoose.model('Salon', SalonSchema);
@@ -278,3 +338,6 @@ export const Ticket = mongoose.models.Ticket || mongoose.model('Ticket', TicketS
 export const SwapSuggestion = mongoose.models.SwapSuggestion || mongoose.model('SwapSuggestion', SwapSuggestionSchema);
 export const Notification = mongoose.models.Notification || mongoose.model('Notification', NotificationSchema);
 export const EmailLog = mongoose.models.EmailLog || mongoose.model('EmailLog', EmailLogSchema);
+export const DailySummary = mongoose.models.DailySummary || mongoose.model('DailySummary', DailySummarySchema);
+export const Feedback = mongoose.models.Feedback || mongoose.model('Feedback', FeedbackSchema);
+export const CustomerSalonStat = mongoose.models.CustomerSalonStat || mongoose.model('CustomerSalonStat', CustomerSalonStatSchema);

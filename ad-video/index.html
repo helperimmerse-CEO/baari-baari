@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Baari-Baari — 9:16 Vertical Commercial Ad Player (1080×1920)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #110e0c;
+        --cream: #faf7f2;
+        --ink: #1c1917;
+        --copper: #c2410c;
+        --copper-bright: #ea580c;
+        --emerald: #0f766e;
+        --emerald-bright: #10b981;
+        --amber: #f59e0b;
+        --rose: #e11d48;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+        background: var(--bg);
+        color: #fff;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 16px;
+      }
+      .studio-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255,255,255,0.06);
+        border: 1px solid rgba(255,255,255,0.12);
+        padding: 8px 14px;
+        border-radius: 14px;
+        max-width: 720px;
+      }
+      .btn {
+        border: 0;
+        border-radius: 10px;
+        padding: 8px 14px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        font-family: inherit;
+        transition: transform .15s, opacity .15s;
+      }
+      .btn:hover { transform: translateY(-1px); }
+      .btn-primary { background: var(--copper); color: #fff; }
+      .btn-emerald { background: var(--emerald-bright); color: #052e16; }
+      .btn-ghost { background: rgba(255,255,255,0.12); color: #fff; }
+      .btn-rec { background: var(--rose); color: #fff; }
+      .stage-wrap {
+        position: relative;
+        height: min(82vh, 840px);
+        aspect-ratio: 9 / 16;
+        border-radius: 26px;
+        overflow: hidden;
+        box-shadow: 0 25px 70px rgba(0,0,0,0.65), 0 0 0 2px rgba(255,255,255,0.12);
+        background: var(--ink);
+      }
+      .scene {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity .45s ease;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 46px 26px 140px;
+        overflow: hidden;
+      }
+      .scene.active { opacity: 1; pointer-events: auto; }
+      .bg-img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        transform: scale(1.02);
+        transition: transform 8s ease-out;
+        z-index: 0;
+      }
+      .scene.active .bg-img { transform: scale(1.1); }
+      .scrim {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, rgba(17,14,12,0.55) 0%, rgba(17,14,12,0.28) 42%, rgba(17,14,12,0.92) 100%);
+        z-index: 1;
+      }
+      .warm-bg {
+        background: radial-gradient(circle at 85% 15%, rgba(194,65,12,0.45), transparent 45%),
+                    radial-gradient(circle at 15% 85%, rgba(15,118,110,0.38), transparent 50%),
+                    linear-gradient(160deg, #1c1917 0%, #292524 55%, #431407 100%);
+      }
+      .cream-bg {
+        background: radial-gradient(circle at 80% 10%, rgba(194,65,12,0.14), transparent 45%),
+                    #faf7f2;
+        color: #1c1917;
+      }
+      .content { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 14px; height: 100%; }
+      .top-pill {
+        align-self: flex-start;
+        background: rgba(194,65,12,0.92);
+        color: #fff;
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        padding: 6px 12px;
+        border-radius: 999px;
+      }
+      .top-pill.dark { background: #1c1917; }
+      .top-pill.green { background: #059669; }
+      .top-pill.red { background: #e11d48; }
+      .hero-title {
+        font-size: clamp(26px, 4.2vh, 36px);
+        font-weight: 800;
+        line-height: 1.12;
+        letter-spacing: -0.02em;
+      }
+      .accent { color: #fb923c; }
+      .accent-dark { color: #c2410c; }
+      .phone-frame {
+        margin-top: auto;
+        margin-bottom: auto;
+        background: #fff;
+        color: #1c1917;
+        border-radius: 26px;
+        padding: 16px;
+        border: 5px solid #1c1917;
+        box-shadow: 0 22px 50px rgba(0,0,0,0.45);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        transform: translateY(18px) scale(0.96);
+        opacity: 0;
+        transition: all .55s cubic-bezier(.22,1,.36,1) .12s;
+      }
+      .scene.active .phone-frame { transform: translateY(0) scale(1); opacity: 1; }
+      .ui-card {
+        background: #faf7f2;
+        border: 1px solid rgba(28,25,23,0.1);
+        border-radius: 14px;
+        padding: 10px 12px;
+        font-size: 12px;
+      }
+      .ui-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .badge {
+        display: inline-block;
+        font-size: 10px;
+        font-weight: 800;
+        padding: 3px 8px;
+        border-radius: 999px;
+      }
+      .b-green { background: #d1fae5; color: #065f46; }
+      .b-amber { background: #fef3c7; color: #92400e; }
+      .b-red { background: #ffe4e6; color: #9f1239; }
+      .b-orange { background: #ffedd5; color: #9a3412; }
+      .b-dark { background: #1c1917; color: #fff; }
+      .big-btn {
+        border-radius: 14px;
+        padding: 13px;
+        text-align: center;
+        font-weight: 800;
+        font-size: 14px;
+      }
+      .pain-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: auto;
+        margin-bottom: auto;
+      }
+      .pain-card {
+        background: rgba(255,255,255,0.09);
+        backdrop-filter: blur(8px);
+        border: 1px solid rgba(255,255,255,0.15);
+        border-radius: 18px;
+        padding: 16px 12px;
+        font-size: 13px;
+        font-weight: 700;
+        text-align: center;
+      }
+      .pain-icon { font-size: 26px; margin-bottom: 6px; }
+      .bar-chart { display: flex; align-items: flex-end; gap: 10px; height: 74px; padding: 6px 4px 0; }
+      .bar { flex: 1; border-radius: 8px 8px 0 0; }
+      .trust-list { display: flex; flex-direction: column; gap: 9px; margin: auto 0; }
+      .trust-item {
+        background: rgba(255,255,255,0.1);
+        border: 1px solid rgba(255,255,255,0.18);
+        border-radius: 16px;
+        padding: 12px 14px;
+        font-size: 13px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .offer-box {
+        background: #fff;
+        color: #1c1917;
+        border-radius: 22px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin: auto 0;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+      }
+      .plan-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; }
+      .plan-pill { background: #faf7f2; border: 1.5px solid #fed7aa; border-radius: 12px; padding: 8px 4px; }
+      .cta-box {
+        background: #1c1917;
+        color: #fff;
+        border-radius: 16px;
+        padding: 12px;
+        text-align: center;
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      /* Progress bar */
+      .progress-track {
+        position: absolute;
+        top: 16px;
+        left: 16px;
+        right: 16px;
+        display: flex;
+        gap: 4px;
+        z-index: 20;
+      }
+      .seg { flex: 1; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.28); overflow: hidden; }
+      .seg-fill { height: 100%; width: 0%; background: #fb923c; }
+      .seg.done .seg-fill { width: 100%; }
+      /* Brand watermark */
+      .brand-mark {
+        position: absolute;
+        top: 28px;
+        right: 18px;
+        z-index: 20;
+        font-size: 11px;
+        font-weight: 800;
+        background: rgba(28,25,23,0.72);
+        color: #fff;
+        padding: 4px 10px;
+        border-radius: 99px;
+      }
+      /* Safe-margin large English captions (max 2 lines) */
+      .caption-box {
+        position: absolute;
+        left: 20px;
+        right: 20px;
+        bottom: 42px;
+        z-index: 25;
+        text-align: center;
+        background: rgba(12, 10, 9, 0.84);
+        backdrop-filter: blur(6px);
+        border: 1px solid rgba(255,255,255,0.14);
+        border-radius: 16px;
+        padding: 12px 14px;
+        font-size: clamp(14px, 2.2vh, 18px);
+        font-weight: 800;
+        line-height: 1.28;
+        color: #fff;
+      }
+      .safe-note {
+        position: absolute;
+        bottom: 16px;
+        left: 0;
+        right: 0;
+        text-align: center;
+        font-size: 10px;
+        color: rgba(255,255,255,0.62);
+        z-index: 25;
+        font-weight: 600;
+      }
+      .wave { display: flex; gap: 5px; justify-content: center; align-items: center; height: 28px; }
+      .wave span {
+        width: 5px;
+        background: #ea580c;
+        border-radius: 99px;
+        animation: wv .9s ease-in-out infinite alternate;
+      }
+      .wave span:nth-child(2){ animation-delay:.15s } .wave span:nth-child(3){ animation-delay:.3s }
+      .wave span:nth-child(4){ animation-delay:.45s } .wave span:nth-child(5){ animation-delay:.2s }
+      @keyframes wv { from { height: 7px; } to { height: 26px; } }
+      @keyframes pulseAlarm { 0%,100%{ box-shadow:0 0 0 0 rgba(225,29,72,0.55);} 50%{ box-shadow:0 0 0 10px rgba(225,29,72,0);} }
+      .alarm-pulse { animation: pulseAlarm 1.2s infinite; }
+      .scene-chips { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; max-width: 720px; }
+      .chip {
+        background: rgba(255,255,255,0.08);
+        color: #d6d3d1;
+        border: 1px solid rgba(255,255,255,0.1);
+        font-size: 10px;
+        font-weight: 700;
+        padding: 4px 9px;
+        border-radius: 99px;
+        cursor: pointer;
+      }
+      .chip.on { background: var(--copper); color: #fff; border-color: var(--copper); }
+      .hint { font-size: 11px; color: #a8a29e; text-align: center; max-width: 680px; }
+    </style>
+  </head>
+  <body>
+    <div class="studio-bar">
+      <button class="btn btn-primary" id="playBtn">▶ Play Ad (HI VO + Music)</button>
+      <button class="btn btn-ghost" id="pauseBtn">⏸ Pause</button>
+      <button class="btn btn-ghost" id="restartBtn">↺ Restart</button>
+      <button class="btn btn-ghost" id="voiceBtn">🔊 Voice: ON</button>
+      <button class="btn btn-ghost" id="musicBtn">♪ Beat: ON</button>
+      <button class="btn btn-rec" id="recBtn">⏺ Export .webm Video</button>
+      <span id="timerLabel" style="font-size:12px;font-weight:700;color:#fb923c;min-width:68px;text-align:right">0:00 / 1:54</span>
+    </div>
+
+    <div class="stage-wrap" id="stage">
+      <div class="progress-track" id="progressTrack"></div>
+      <div class="brand-mark">Baari-Baari</div>
+
+      <!-- SCENE 1: HOOK -->
+      <section class="scene active" data-idx="0">
+        <img class="bg-img" src="assets/hook.jpg" alt="Crowded salon hook" />
+        <div class="scrim"></div>
+        <div class="content">
+          <span class="top-pill red">LOST CUSTOMER</span>
+          <div style="margin-top:auto">
+            <h1 class="hero-title">Bheed Dekh Kar<br/><span class="accent">Customer Laut Gaya?</span></h1>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2: PAIN -->
+      <section class="scene warm-bg" data-idx="1">
+        <div class="content">
+          <span class="top-pill red">DAILY SALON CHAOS</span>
+          <h2 class="hero-title">Har Din Wahi <span class="accent">4 Problems</span></h2>
+          <div class="pain-grid">
+            <div class="pain-card"><div class="pain-icon">⏳</div>"Kitna time<br/>lagega?"</div>
+            <div class="pain-card"><div class="pain-icon">📒</div>Walk-in &amp; phone<br/>line mix</div>
+            <div class="pain-card"><div class="pain-icon">🚫</div>Staff leave<br/>zubaani</div>
+            <div class="pain-card"><div class="pain-icon">💸</div>Cash hisaab<br/>gadbad</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3: HERO MOMENT -->
+      <section class="scene" data-idx="2">
+        <img class="bg-img" src="assets/hero_owner.jpg" alt="Salon owner smiling with smartphone" />
+        <div class="scrim"></div>
+        <div class="content">
+          <span class="top-pill">BAARI-BAARI</span>
+          <div style="margin-top:auto">
+            <h2 class="hero-title">Pure Salon Ka Control<br/><span class="accent">Seedha Phone Par</span></h2>
+            <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+              <span class="badge b-green" style="font-size:12px;padding:6px 12px">● Shop Open</span>
+              <span class="badge b-orange" style="font-size:12px;padding:6px 12px">Live Queue</span>
+              <span class="badge b-dark" style="font-size:12px;padding:6px 12px">Hindi + English</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4: OWNER - QUEUE, WALK-IN, QR & TV -->
+      <section class="scene cream-bg" data-idx="3">
+        <div class="content">
+          <span class="top-pill dark">SALON OWNER</span>
+          <h2 class="hero-title" style="font-size:26px">Walk-In, Phone &amp; QR<br/><span class="accent-dark">Ek Hi Live Line Me</span></h2>
+          <div class="phone-frame">
+            <div class="ui-row">
+              <strong style="font-size:14px">Live Queue</strong>
+              <span class="badge b-green">● OPEN</span>
+            </div>
+            <div class="ui-card ui-row">
+              <div><strong>#4 Token</strong> · Haircut</div>
+              <span class="badge b-green">IN CHAIR</span>
+            </div>
+            <div class="ui-card ui-row">
+              <div><strong>#5 Token</strong> · Walk-in</div>
+              <span class="badge b-orange">AUTO PASS ✓</span>
+            </div>
+            <div class="ui-card" style="background:#1c1917;color:#fff;text-align:center">
+              <div style="font-size:10px;color:#fb923c;font-weight:800">LIVE TV WAITING SCREEN</div>
+              <div style="font-size:15px;font-weight:800;margin-top:2px">Now #4  ·  Next #5  ·  QR Ready</div>
+            </div>
+            <div class="ui-row" style="font-size:11px;color:#57534e">
+              <span>✓ Share Salon Link</span>
+              <span>✓ Printable Mirror QR</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 5: OWNER - SMART SWAP 2-MIN AUTO -->
+      <section class="scene warm-bg" data-idx="4">
+        <div class="content">
+          <span class="top-pill red">NO EMPTY CHAIR</span>
+          <h2 class="hero-title" style="font-size:26px">Late Customer?<br/><span class="accent">2-Min Smart Auto-Swap</span></h2>
+          <div class="phone-frame alarm-pulse" style="border-color:#e11d48">
+            <div class="ui-row">
+              <strong style="color:#be123c">🚨 Admin Swap Alarm</strong>
+              <span class="badge b-red" id="swapCountdown">Auto: 01:58</span>
+            </div>
+            <div class="ui-card" style="background:#fff1f2;border-color:#fecdd3">
+              <strong>#5 customer</strong> is late / far away.<br/>
+              Call <strong>#6 customer</strong> next?
+            </div>
+            <div class="ui-row" style="gap:8px">
+              <div class="big-btn" style="flex:1;background:#059669;color:#fff;font-size:12px">Approve Swap ✓</div>
+              <div class="big-btn" style="background:#f5f5f4;color:#44403c;font-size:12px">Wait</div>
+            </div>
+            <div style="text-align:center;font-size:11px;color:#57534e;font-weight:700">
+              No action in 2 min → auto-moves #6 up &amp; alerts both!
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 6: OWNER - PRICES, CASH, EARNINGS & STAFF DETAILS -->
+      <section class="scene cream-bg" data-idx="5">
+        <div class="content">
+          <span class="top-pill dark">OWNER CONTROL</span>
+          <h2 class="hero-title" style="font-size:25px">Price, Cash, Kamai &amp;<br/><span class="accent-dark">Staff Performance</span></h2>
+          <div class="phone-frame">
+            <div class="ui-card ui-row">
+              <span><strong>Edit Services</strong> · Haircut / Beard</span>
+              <span class="badge b-orange">₹ + Min</span>
+            </div>
+            <div class="ui-card ui-row" style="background:#ecfdf5;border-color:#a7f3d0">
+              <span><strong>Pending Cash</strong></span>
+              <span class="badge b-green">1-Tap Approve ✓</span>
+            </div>
+            <div class="ui-card">
+              <div class="ui-row" style="font-size:11px;margin-bottom:4px"><strong>UPI vs Cash Report</strong><span class="badge b-dark">CSV</span></div>
+              <div class="bar-chart">
+                <div class="bar" style="height:48%;background:#0f766e"></div>
+                <div class="bar" style="height:82%;background:#c2410c"></div>
+                <div class="bar" style="height:64%;background:#0f766e"></div>
+                <div class="bar" style="height:95%;background:#c2410c"></div>
+              </div>
+            </div>
+            <div class="ui-card ui-row">
+              <span><strong>Click Staff Name →</strong></span>
+              <span class="badge b-amber">Cuts · Earning · Private ★</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 7: EMPLOYEE (KARIGAR) -->
+      <section class="scene" data-idx="6">
+        <img class="bg-img" src="assets/salon_chair.jpg" alt="Smiling barber serving customer" />
+        <div class="scrim"></div>
+        <div class="content">
+          <span class="top-pill green">EMPLOYEE (KARIGAR)</span>
+          <div class="phone-frame">
+            <div class="ui-row">
+              <strong>Staff Panel · PIN Login</strong>
+              <span class="badge b-green">Available ✓</span>
+            </div>
+            <div class="big-btn" style="background:#c2410c;color:#fff">▶ START SERVICE</div>
+            <div class="big-btn" style="background:#10b981;color:#052e16">✓ FINISH SERVICE</div>
+            <div class="ui-card ui-row">
+              <span><strong>Waiting List</strong></span>
+              <span class="badge b-dark">Name Only Privacy</span>
+            </div>
+            <div class="ui-row" style="font-size:11px;font-weight:700;color:#44403c">
+              <span>✓ Leave &amp; Holidays</span>
+              <span>✓ Earned for Salon</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 8: CUSTOMER + VOICE ALERT + 2-STEP RATINGS -->
+      <section class="scene warm-bg" data-idx="7">
+        <div class="content">
+          <span class="top-pill">CUSTOMER EXPERIENCE</span>
+          <h2 class="hero-title" style="font-size:25px">QR Scan, Voice Alert &amp;<br/><span class="accent">2-Step Ratings</span></h2>
+          <div class="phone-frame">
+            <div class="ui-card ui-row">
+              <span><strong>Multi-Service Bill</strong></span>
+              <span class="badge b-orange">Instant ₹ &amp; Time</span>
+            </div>
+            <div class="ui-card ui-row">
+              <span><strong>On-Leave Staff</strong></span>
+              <span class="badge b-red">Hidden Automatically</span>
+            </div>
+            <div class="ui-card" style="text-align:center;background:#fff7ed;border-color:#fed7aa">
+              <div style="font-size:11px;font-weight:800;color:#9a3412">LOUD BILINGUAL VOICE ALERT</div>
+              <div class="wave"><span></span><span></span><span></span><span></span><span></span></div>
+              <div style="font-size:11px;font-weight:700;color:#1c1917">Hindi First → Then English</div>
+            </div>
+            <div class="ui-row" style="gap:6px">
+              <div class="ui-card" style="flex:1;text-align:center"><strong>Step 1</strong><br/><span style="font-size:10px;color:#57534e">Staff (Private)</span></div>
+              <div class="ui-card" style="flex:1;text-align:center;background:#ecfdf5"><strong>Step 2</strong><br/><span style="font-size:10px;color:#065f46">Salon (Public)</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 9: TRUST & PRIVACY -->
+      <section class="scene warm-bg" data-idx="8">
+        <div class="content">
+          <span class="top-pill green">PRIVACY &amp; TRUST</span>
+          <h2 class="hero-title" style="font-size:26px">Aapka Data,<br/><span class="accent">Aapka Control</span></h2>
+          <div class="trust-list">
+            <div class="trust-item">🔒 <span>Salon-isolated customer lists</span></div>
+            <div class="trust-item">👤 <span>Staff sees customer name only</span></div>
+            <div class="trust-item">📍 <span>GPS used only with permission</span></div>
+            <div class="trust-item">🚫 <span>Data is NOT sold or shared</span></div>
+            <div class="trust-item">🗑️ <span>Delete account to remove data</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 10: OFFER & CALL TO ACTION -->
+      <section class="scene warm-bg" data-idx="9">
+        <div class="content">
+          <span class="top-pill" style="background:#f59e0b;color:#1c1917">LIMITED OFFER</span>
+          <h2 class="hero-title" style="font-size:28px;text-align:center">Baari-Baari<br/><span class="accent">7 DAYS FREE DEMO</span></h2>
+          <div class="offer-box">
+            <div style="font-size:11px;font-weight:800;text-align:center;color:#57534e;text-transform:uppercase">
+              Monthly Plans · No Hidden Fees
+            </div>
+            <div class="plan-row">
+              <div class="plan-pill"><div style="font-size:10px;font-weight:700">Starter</div><div style="font-size:16px;font-weight:800;color:#c2410c">₹199</div><div style="font-size:9px;color:#57534e">/month</div></div>
+              <div class="plan-pill" style="background:#fff7ed;border-color:#c2410c"><div style="font-size:10px;font-weight:700">Pro</div><div style="font-size:16px;font-weight:800;color:#c2410c">₹349</div><div style="font-size:9px;color:#57534e">/month</div></div>
+              <div class="plan-pill"><div style="font-size:10px;font-weight:700">Advance</div><div style="font-size:16px;font-weight:800;color:#c2410c">₹599</div><div style="font-size:9px;color:#57534e">/month</div></div>
+            </div>
+            <div class="ui-card" style="text-align:center;font-size:11px">
+              <strong>Full Software (One-Time):</strong> Customized price<br/>Discuss with <strong>HelperImmerse</strong>
+            </div>
+            <div class="cta-box">
+              <div style="font-size:13px;font-weight:800;color:#fb923c">Aaj hi 7 din ka free demo shuru karein!</div>
+              <div>WhatsApp: <strong>+91 92564 78341</strong></div>
+              <div>Email: <strong>laxmi.helperimmerse@gmail.com</strong></div>
+              <div style="font-size:10px;color:#fca5a5;margin-top:2px">Please WhatsApp or Email only — no calls</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="caption-box" id="captionBox">
+        Customer walked out seeing the crowd?<br />That's lost business right at your door.
+      </div>
+      <div class="safe-note" id="safeNote">Features vary by plan · Baari-Baari</div>
+    </div>
+
+    <div class="scene-chips" id="chips"></div>
+    <div class="hint">
+      Tip: Click <strong>Play Ad</strong> for live Hindi Voice-Over + upbeat beat. Use <strong>Export .webm Video</strong> and pick this browser tab to save a shareable video for Reels, Shorts &amp; WhatsApp Status. For studio voice-over, see <code>hindi_voiceover_script.txt</code> &amp; <code>baari_captions_en.srt</code>.
+    </div>
+
+    <script>
+      const SCENES = [
+        {
+          dur: 4.5,
+          label: "1. Hook",
+          cap: "Customer walked out seeing the crowd?<br>That's lost business right at your door.",
+          vo: "भीड़ देखकर कस्टमर लौट गया? ये सिर्फ एक कस्टमर नहीं, आपका सीधा नुकसान था!",
+        },
+        {
+          dur: 9.5,
+          label: "2. Pain",
+          cap: "Constant wait questions, verbal leaves,<br>mixed lines, and cash confusion.",
+          vo: "हर मिनट वही सवाल, भैया कितना टाइम लगेगा? कारीगर की छुट्टी ज़ुबानी, वॉक-इन और फ़ोन लाइन मिक्स, और शाम को कैश का हिसाब गड़बड़!",
+        },
+        {
+          dur: 7.0,
+          label: "3. Hero",
+          cap: "Meet Baari-Baari — run your entire<br>salon calmly from one phone.",
+          vo: "अब शोर और रजिस्टर छोड़ो, लाओ बारी-बारी! आपके सैलून का पूरा कंट्रोल सीधा आपके फ़ोन पर।",
+        },
+        {
+          dur: 15.0,
+          label: "4. Queue & TV",
+          cap: "Walk-in, phone & QR in one live queue.<br>Auto password + live TV screen mode.",
+          vo: "एक टैप में शॉप ओपन करें। वॉक-इन हो, फ़ोन बुकिंग हो या मिरर का क्यूआर, सब एक ही लाइन में! कस्टमर ऐड करते ही पासवर्ड रेडी, व्हाट्सऐप पर शेयर करें। और सैलून के टीवी पर लाइव नंबर दिखें!",
+        },
+        {
+          dur: 10.0,
+          label: "5. Auto-Swap",
+          cap: "Late customer? Smart alarm suggests a swap<br>and auto-moves the line in 2 minutes.",
+          vo: "पाँचवाँ कस्टमर लेट हो या दूर हो, तो आपकी कुर्सी खाली नहीं रहेगी! ऐप अलार्म बजाता है, और दो मिनट में जवाब न आए तो अगले कस्टमर को ऑटोमैटिकली आगे कर देता है।",
+        },
+        {
+          dur: 15.0,
+          label: "6. Owner",
+          cap: "Edit prices, approve cash & track earnings.<br>Click any staff name for full performance.",
+          vo: "सर्विस और प्राइस खुद सेट करें। कैश एक टैप में अप्रूव करें। रोज़ की कमाई और कमीशन चार्ट रेडी! किसी भी कारीगर के नाम पर क्लिक करें, टोटल कटिंग्स, अर्निंग और प्राइवेट रेटिंग्स सब देखें।",
+        },
+        {
+          dur: 13.0,
+          label: "7. Employee",
+          cap: "4-digit PIN, big Start/Finish buttons,<br>and name-only customer privacy.",
+          vo: "कारीगर को चाहिए बस आसान स्क्रीन! चार डिजिट पिन लॉगिन, हाज़िरी और लीव अप्लाई। बड़ा स्टार्ट और फिनिश बटन! कस्टमर का सिर्फ नाम दिखता है, मोबाइल नंबर हिडन। और आज सैलून को कितनी अर्निंग दी, साफ रिकॉर्ड!",
+        },
+        {
+          dur: 16.0,
+          label: "8. Customer",
+          cap: "QR booking, live wait & Hindi-English<br>voice alerts. Two-step feedback built in.",
+          vo: "कस्टमर क्यूआर स्कैन करे, प्राइस और वेट टाइम तुरंत देखे! एक कस्टमर बचा हो या बारी आ जाए, फ़ोन पहले हिंदी में, फिर इंग्लिश में बोलकर बुलाता है! सर्विस खत्म होते ही प्राइवेट एम्प्लॉयी रेटिंग और पब्लिक सैलून रेटिंग!",
+        },
+        {
+          dur: 12.0,
+          label: "9. Privacy",
+          cap: "Data is never sold or shared.<br>Isolated, permission-based & deletable.",
+          vo: "आपका और आपके कस्टमर्स का डेटा किसी को बेचा या शेयर नहीं होता! कारीगर सिर्फ नाम देखता है। लोकेशन सिर्फ कस्टमर की परमिशन से ही चेक होती है। और अपना अकाउंट डिलीट करके डेटा हटा सकते हैं।",
+        },
+        {
+          dur: 12.0,
+          label: "10. Offer & CTA",
+          cap: "Start your 7-day FREE demo today!<br>WhatsApp or Email only — no calls.",
+          vo: "आज ही सात दिन का फ्री डेमो शुरू करें! मंथली प्लान सिर्फ एक सौ निन्यानवे रुपये से, बिना हिडन फीस! या सीधा फुल सॉफ्टवेयर चाहिए तो हेल्पर इमर्स से कस्टमाइज़्ड प्राइस डिस्कस करें। कॉल न करें, बस व्हाट्सऐप करें या ईमेल भेजें!",
+        },
+      ];
+
+      const totalDur = SCENES.reduce((a, b) => a + b.dur, 0);
+      const sceneEls = Array.from(document.querySelectorAll(".scene"));
+      const track = document.getElementById("progressTrack");
+      const chips = document.getElementById("chips");
+      const captionBox = document.getElementById("captionBox");
+      const timerLabel = document.getElementById("timerLabel");
+      const swapCountdown = document.getElementById("swapCountdown");
+
+      SCENES.forEach((s, i) => {
+        const seg = document.createElement("div");
+        seg.className = "seg";
+        seg.innerHTML = `<div class="seg-fill" id="segFill${i}"></div>`;
+        track.appendChild(seg);
+
+        const c = document.createElement("button");
+        c.className = "chip" + (i === 0 ? " on" : "");
+        c.textContent = s.label;
+        c.onclick = () => jumpTo(i);
+        chips.appendChild(c);
+      });
+
+      let curIdx = 0;
+      let elapsedInScene = 0;
+      let playing = false;
+      let voiceOn = true;
+      let musicOn = true;
+      let raf = null;
+      let lastTs = 0;
+      let audioCtx = null;
+      let beatTimer = null;
+
+      function fmt(sec) {
+        const m = Math.floor(sec / 60);
+        const s = String(Math.floor(sec % 60)).padStart(2, "0");
+        return `${m}:${s}`;
+      }
+
+      function globalElapsed() {
+        let sum = 0;
+        for (let i = 0; i < curIdx; i++) sum += SCENES[i].dur;
+        return sum + elapsedInScene;
+      }
+
+      function startBeat() {
+        stopBeat();
+        if (!musicOn) return;
+        try {
+          audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+          let step = 0;
+          beatTimer = setInterval(() => {
+            if (!playing || !musicOn) return;
+            const t = audioCtx.currentTime;
+            if (step % 4 === 0 || step % 4 === 2) {
+              const osc = audioCtx.createOscillator();
+              const g = audioCtx.createGain();
+              osc.frequency.setValueAtTime(step % 4 === 0 ? 115 : 85, t);
+              osc.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+              g.gain.setValueAtTime(0.08, t);
+              g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+              osc.connect(g); g.connect(audioCtx.destination);
+              osc.start(t); osc.stop(t + 0.16);
+            } else {
+              const osc = audioCtx.createOscillator();
+              const g = audioCtx.createGain();
+              osc.type = "triangle";
+              osc.frequency.setValueAtTime(step % 2 === 1 ? 390 : 520, t);
+              g.gain.setValueAtTime(0.018, t);
+              g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+              osc.connect(g); g.connect(audioCtx.destination);
+              osc.start(t); osc.stop(t + 0.09);
+            }
+            step++;
+          }, 260);
+        } catch {}
+      }
+
+      function stopBeat() {
+        if (beatTimer) { clearInterval(beatTimer); beatTimer = null; }
+      }
+
+      function speakScene(idx) {
+        try { window.speechSynthesis?.cancel(); } catch {}
+        if (!voiceOn || !playing) return;
+        try {
+          const u = new SpeechSynthesisUtterance(SCENES[idx].vo);
+          u.lang = "hi-IN";
+          u.rate = 1.06;
+          u.pitch = 1.0;
+          window.speechSynthesis.speak(u);
+        } catch {}
+      }
+
+      function showScene(idx, speak = false) {
+        curIdx = idx;
+        elapsedInScene = 0;
+        sceneEls.forEach((el, i) => el.classList.toggle("active", i === idx));
+        Array.from(chips.children).forEach((el, i) => el.classList.toggle("on", i === idx));
+        captionBox.innerHTML = SCENES[idx].cap;
+        SCENES.forEach((_, i) => {
+          const f = document.getElementById(`segFill${i}`);
+          f.style.width = i < idx ? "100%" : "0%";
+        });
+        if (speak) speakScene(idx);
+      }
+
+      function jumpTo(idx) {
+        showScene(idx, playing);
+        timerLabel.textContent = `${fmt(globalElapsed())} / ${fmt(totalDur)}`;
+      }
+
+      function loop(ts) {
+        if (!playing) return;
+        if (!lastTs) lastTs = ts;
+        const dt = Math.min(0.2, (ts - lastTs) / 1000);
+        lastTs = ts;
+        elapsedInScene += dt;
+
+        if (curIdx === 4 && swapCountdown) {
+          const rem = Math.max(0, 120 - Math.floor(elapsedInScene * 3));
+          swapCountdown.textContent = `Auto: 0${Math.floor(rem / 60)}:${String(rem % 60).padStart(2, "0")}`;
+        }
+
+        const pct = Math.min(100, (elapsedInScene / SCENES[curIdx].dur) * 100);
+        document.getElementById(`segFill${curIdx}`).style.width = pct + "%";
+        timerLabel.textContent = `${fmt(globalElapsed())} / ${fmt(totalDur)}`;
+
+        if (elapsedInScene >= SCENES[curIdx].dur) {
+          if (curIdx < SCENES.length - 1) {
+            showScene(curIdx + 1, true);
+          } else {
+            playing = false;
+            stopBeat();
+            try { window.speechSynthesis?.cancel(); } catch {}
+            return;
+          }
+        }
+        raf = requestAnimationFrame(loop);
+      }
+
+      document.getElementById("playBtn").onclick = () => {
+        if (playing) return;
+        playing = true;
+        lastTs = 0;
+        startBeat();
+        speakScene(curIdx);
+        raf = requestAnimationFrame(loop);
+      };
+      document.getElementById("pauseBtn").onclick = () => {
+        playing = false;
+        stopBeat();
+        if (raf) cancelAnimationFrame(raf);
+        try { window.speechSynthesis?.cancel(); } catch {}
+      };
+      document.getElementById("restartBtn").onclick = () => {
+        playing = true;
+        lastTs = 0;
+        showScene(0, true);
+        startBeat();
+        raf = requestAnimationFrame(loop);
+      };
+      document.getElementById("voiceBtn").onclick = (e) => {
+        voiceOn = !voiceOn;
+        e.target.textContent = `🔊 Voice: ${voiceOn ? "ON" : "OFF"}`;
+        if (!voiceOn) try { window.speechSynthesis?.cancel(); } catch {}
+      };
+      document.getElementById("musicBtn").onclick = (e) => {
+        musicOn = !musicOn;
+        e.target.textContent = `♪ Beat: ${musicOn ? "ON" : "OFF"}`;
+        if (musicOn && playing) startBeat(); else stopBeat();
+      };
+
+      document.getElementById("recBtn").onclick = async () => {
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+          alert("Use Chrome or Edge on desktop to record directly as .webm.");
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: 30 },
+            audio: true,
+          });
+          const chunks = [];
+          const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+          rec.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
+          rec.onstop = () => {
+            const blob = new Blob(chunks, { type: "video/webm" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "baari-baari-9x16-ad.webm";
+            a.click();
+          };
+          rec.start();
+          playing = true;
+          lastTs = 0;
+          showScene(0, true);
+          startBeat();
+          raf = requestAnimationFrame(loop);
+          stream.getVideoTracks()[0].addEventListener("ended", () => rec.stop());
+        } catch (err) {
+          console.log("Recording cancelled:", err);
+        }
+      };
+
+      timerLabel.textContent = `0:00 / ${fmt(totalDur)}`;
+    </script>
+  </body>
+</html>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Scissors, LogOut, Languages, CheckCircle2, AlertTriangle, X, Loader2, WifiOff } from 'lucide-react';
-import { api, getToken, setToken, subscribeRealtime } from './api';
+import { api, getToken, setOnSalonPausedHandler, setToken, subscribeRealtime } from './api';
 import { AuthUser, Lang, UserRole, t } from './types';
 import { AuthView } from './components/AuthView';
 import { CustomerView } from './components/CustomerView';
@@ -32,6 +32,7 @@ export function App() {
   const [apiOfflineReason, setApiOfflineReason] = useState<string>('');
   const [salonSlug, setSalonSlug] = useState<string | null>(initial.salon);
   const [reloadSignal, setReloadSignal] = useState(0);
+  const [forcedAuthError, setForcedAuthError] = useState<string>('');
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' | 'warn' = 'ok') => {
@@ -67,6 +68,25 @@ export function App() {
     return () => clearInterval(timer);
   }, []);
 
+  // Global handler: auto-logout Owner / Karigar if Super Admin pauses their salon!
+  const handleForcedPauseLogout = useCallback(
+    (msg?: string) => {
+      const text = msg || 'Please connect the app owner, your link expired.';
+      setToken(null);
+      setUser(null);
+      setForcedAuthError(text);
+      showToast(text, 'err');
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    setOnSalonPausedHandler((msg) => {
+      handleForcedPauseLogout(msg);
+    });
+    return () => setOnSalonPausedHandler(null);
+  }, [handleForcedPauseLogout]);
+
   // Restore session
   useEffect(() => {
     const token = getToken();
@@ -76,21 +96,38 @@ export function App() {
     }
     api<{ user: AuthUser }>('/api/auth/me')
       .then((res) => setUser(res.user))
-      .catch(() => setToken(null))
+      .catch((err) => {
+        const msg = (err as Error)?.message || '';
+        setToken(null);
+        if (msg.toLowerCase().includes('link expired')) {
+          setForcedAuthError(msg);
+        }
+      })
       .finally(() => setChecking(false));
   }, []);
 
-  // Live SSE updates
+  // Live SSE + continuous 3s polling updates
   useEffect(() => {
     if (!user) return;
     const unsub = subscribeRealtime((event, payload) => {
+      if (event === 'salon:paused') {
+        const data = payload as { salonId?: string; message?: string };
+        if (
+          (user.role === 'owner' || user.role === 'karigar') &&
+          data?.salonId &&
+          String(data.salonId) === String(user.salonId)
+        ) {
+          handleForcedPauseLogout(data.message);
+          return;
+        }
+      }
       setReloadSignal((n) => n + 1);
       if (event === 'queue:updated' && (payload as { alarm?: boolean })?.alarm) {
         playChime('alarm');
       }
     });
     return unsub;
-  }, [user]);
+  }, [user, handleForcedPauseLogout]);
 
   const handleOpenSalonUrl = (slug: string) => {
     setSalonSlug(slug || null);
@@ -130,7 +167,11 @@ export function App() {
           initialRole={initial.role}
           initialSalonSlug={salonSlug}
           isQrScan={initial.isQr}
-          onAuthenticated={(u) => setUser(u)}
+          initialError={forcedAuthError}
+          onAuthenticated={(u) => {
+            setForcedAuthError('');
+            setUser(u);
+          }}
           onOpenSalonUrl={handleOpenSalonUrl}
         />
       </>
@@ -168,7 +209,7 @@ export function App() {
               {lang === 'en' ? 'हिंदी' : 'English'}
             </button>
             <button
-              onClick={() => { setToken(null); setUser(null); }}
+              onClick={() => { setForcedAuthError(''); setToken(null); setUser(null); }}
               className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-stone-200 hover:border-rose-400 hover:text-rose-700 text-xs font-bold cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />

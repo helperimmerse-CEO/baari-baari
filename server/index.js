@@ -19,6 +19,9 @@ import {
   SwapSuggestion,
   Notification,
   EmailLog,
+  DailySummary,
+  Feedback,
+  CustomerSalonStat,
 } from './models.js';
 import { sendEmail } from './mailer.js';
 
@@ -102,6 +105,11 @@ app.use('/api', async (req, res, next) => {
       SwapSuggestion.find({ status: 'pending', autoApproveAt: { $lte: new Date() } })
         .then((due) => Promise.all(due.map((sw) => executeSwapApproval(sw, true))))
         .catch(() => {});
+      const todayIst = getIstDateStr();
+      if (lastAutoCleanupIst !== todayIst) {
+        lastAutoCleanupIst = todayIst;
+        runGarbageCleanup().catch(() => {});
+      }
     }
     next();
   } catch (err) {
@@ -159,7 +167,7 @@ function signToken(user) {
 }
 
 function auth(requiredRoles = []) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!token) return res.status(401).json({ error: 'Authentication required' });
@@ -168,6 +176,16 @@ function auth(requiredRoles = []) {
       req.user = payload;
       if (requiredRoles.length > 0 && !requiredRoles.includes(payload.role)) {
         return res.status(403).json({ error: 'Forbidden: insufficient role permissions' });
+      }
+      // Enforce live Salon Pause / Expiry auto-logout for Owner & Karigar
+      if ((payload.role === 'owner' || payload.role === 'karigar') && payload.salonId) {
+        const salon = await Salon.findById(payload.salonId).select('active approvalStatus').lean();
+        if (!salon || !salon.active || salon.approvalStatus === 'pending' || salon.approvalStatus === 'rejected') {
+          return res.status(403).json({
+            error: 'Please connect the app owner, your link expired.',
+            code: 'SALON_PAUSED',
+          });
+        }
       }
       next();
     } catch {
@@ -255,10 +273,52 @@ async function computeKarigarWait(karigar, salonId) {
   return { waitMin, waitingCount, inChair };
 }
 
+function getIstDateStr(d = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 function getStartOfToday() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
+  const istDate = getIstDateStr();
+  return new Date(`${istDate}T00:00:00+05:30`);
+}
+
+function addOneMonth(baseDate = new Date()) {
+  const d = new Date(baseDate.getTime());
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + 1);
+  // Handle month-end overflow (e.g. Jan 31 -> Feb 28/29)
+  if (d.getDate() < day) {
+    d.setDate(0);
+  }
   return d;
+}
+
+function computeRenewalDate(plan, baseDate = new Date()) {
+  const base = new Date(baseDate.getTime());
+  if (!plan || plan.code === 'demo' || Number(plan.priceMonthly) === 0) {
+    return new Date(base.getTime() + (plan?.trialDays || 30) * 86400000);
+  }
+  return addOneMonth(base);
+}
+
+function ensureDailyTokenReset(salon) {
+  const todayIst = getIstDateStr();
+  if (salon.lastTokenDate !== todayIst) {
+    salon.tokenCounter = 0;
+    salon.lastTokenDate = todayIst;
+    return true;
+  }
+  return false;
+}
+
+function buildMailtoUrl(to, subject, body) {
+  if (!to) return '';
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 // Reusable Swap Executor (used by BOTH Owner Approve button AND 2-min Auto-Swap Timer!)
@@ -272,6 +332,7 @@ async function executeSwapApproval(sw, isAuto = false) {
 
   late.queueOrderAt = new Date(new Date(next.queueOrderAt).getTime() + 2000);
   late.notifiedNext = false;
+  late.alarmSent = false;
   late.swapReason = isAuto
     ? `Auto-swapped behind #${next.tokenNumber} after 2 min with no response. Your token is safe right after them.`
     : `Moved behind #${next.tokenNumber} due to delay. Your token is safe right after them.`;
@@ -279,6 +340,7 @@ async function executeSwapApproval(sw, isAuto = false) {
 
   next.notifiedNext = true;
   next.alarmSent = true;
+  next.swapReason = '';
   next.waitStartedAt = new Date();
   await next.save();
 
@@ -330,7 +392,197 @@ async function executeSwapApproval(sw, isAuto = false) {
   return true;
 }
 
-// Background 2-minute Auto-Swap Escalation Sweep (runs every 10 seconds)
+// ==================== MONGODB GARBAGE CLEANUP (ROLLUP → PRUNE) ====================
+// Preserves: Customers (+ visits/spent), Cash Flow (DailySummary), Ratings (Feedback), Employee Cuttings & Commission!
+// Deletes: Old completed/cancelled tokens from previous IST days, resolved swaps >1d, old notifications >2d, old email logs >7d.
+let lastAutoCleanupIst = '';
+
+async function upsertFeedbackFromTicket(tk) {
+  if (!tk || (tk.rating == null && tk.salonRating == null)) return;
+  await Feedback.updateOne(
+    { ticketId: tk._id },
+    {
+      $set: {
+        salonId: tk.salonId,
+        ticketId: tk._id,
+        tokenNumber: tk.tokenNumber,
+        karigarId: tk.karigarId || null,
+        customerId: tk.customerId || null,
+        customerName: tk.customerName || '',
+        customerPhone: tk.customerPhone || '',
+        servicesSummary: (tk.serviceSnapshots || []).map((s) => s.name).join(', '),
+        rating: tk.rating ?? null,
+        reviewText: tk.reviewText || '',
+        ratedAt: tk.ratedAt || null,
+        salonRating: tk.salonRating ?? null,
+        salonReviewText: tk.salonReviewText || '',
+        salonRatedAt: tk.salonRatedAt || null,
+      },
+    },
+    { upsert: true }
+  );
+}
+
+async function runGarbageCleanup({ salonId = null } = {}) {
+  const startOfToday = getStartOfToday();
+  const oneDayAgo = new Date(Date.now() - 86400000);
+  const twoDaysAgo = new Date(Date.now() - 2 * 86400000);
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000);
+
+  const ticketFilter = {
+    status: { $in: ['completed', 'cancelled', 'no_show'] },
+    updatedAt: { $lt: startOfToday },
+    ...(salonId ? { salonId } : {}),
+  };
+
+  const oldTickets = await Ticket.find(ticketFilter).lean();
+  let deletedTickets = 0;
+
+  if (oldTickets.length > 0) {
+    // Load karigar names & commission rates for accurate permanent rollup
+    const salonIds = [...new Set(oldTickets.map((t) => String(t.salonId)))];
+    const karigars = await Karigar.find({ salonId: { $in: salonIds } }).select('name commissionPercent').lean();
+    const kMap = new Map(karigars.map((k) => [String(k._id), k]));
+
+    // Group rollups by salonId + IST date
+    const summaryBuckets = new Map();
+    const custBuckets = new Map();
+
+    for (const tk of oldTickets) {
+      // 1. Archive ratings permanently into Feedback
+      if (tk.rating != null || tk.salonRating != null) {
+        await upsertFeedbackFromTicket(tk);
+      }
+
+      // 2. Rollup DailySummary cash flow & commission
+      const refDate = tk.completedAt || tk.updatedAt || tk.createdAt || new Date();
+      const istDate = getIstDateStr(new Date(refDate));
+      const sKey = `${tk.salonId}__${istDate}`;
+      if (!summaryBuckets.has(sKey)) {
+        summaryBuckets.set(sKey, {
+          salonId: tk.salonId,
+          date: istDate,
+          completedCount: 0,
+          cancelledCount: 0,
+          totalRevenue: 0,
+          upiRevenue: 0,
+          cashApproved: 0,
+          pendingCashAmount: 0,
+          byKarigar: new Map(),
+        });
+      }
+      const bucket = summaryBuckets.get(sKey);
+      if (tk.status === 'completed') {
+        bucket.completedCount += 1;
+        bucket.totalRevenue += tk.totalPrice || 0;
+        if (tk.paymentMethod === 'upi_qr' && tk.paymentStatus === 'paid') bucket.upiRevenue += tk.totalPrice || 0;
+        else if (tk.paymentStatus === 'paid') bucket.cashApproved += tk.totalPrice || 0;
+        else if (tk.paymentStatus === 'pending_approval') bucket.pendingCashAmount += tk.totalPrice || 0;
+
+        if (tk.karigarId) {
+          const kid = String(tk.karigarId);
+          const kInfo = kMap.get(kid);
+          const commPct = kInfo?.commissionPercent ?? 30;
+          if (!bucket.byKarigar.has(kid)) {
+            bucket.byKarigar.set(kid, {
+              karigarId: tk.karigarId,
+              name: kInfo?.name || 'Staff',
+              completedCount: 0,
+              revenue: 0,
+              commission: 0,
+            });
+          }
+          const kb = bucket.byKarigar.get(kid);
+          kb.completedCount += 1;
+          kb.revenue += tk.totalPrice || 0;
+          kb.commission += Math.round(((tk.totalPrice || 0) * commPct) / 100);
+        }
+
+        // 3. Rollup per-salon customer lifetime visit & spend stats
+        if (tk.customerId) {
+          const cKey = `${tk.salonId}__${tk.customerId}`;
+          if (!custBuckets.has(cKey)) {
+            custBuckets.set(cKey, { salonId: tk.salonId, customerId: tk.customerId, visits: 0, totalSpent: 0, lastVisitAt: refDate });
+          }
+          const cb = custBuckets.get(cKey);
+          cb.visits += 1;
+          cb.totalSpent += tk.totalPrice || 0;
+          if (new Date(refDate) > new Date(cb.lastVisitAt)) cb.lastVisitAt = refDate;
+        }
+      } else {
+        bucket.cancelledCount += 1;
+      }
+    }
+
+    // Persist DailySummary rollups
+    for (const bucket of summaryBuckets.values()) {
+      const existing = await DailySummary.findOne({ salonId: bucket.salonId, date: bucket.date });
+      if (!existing) {
+        await DailySummary.create({
+          salonId: bucket.salonId,
+          date: bucket.date,
+          completedCount: bucket.completedCount,
+          cancelledCount: bucket.cancelledCount,
+          totalRevenue: bucket.totalRevenue,
+          upiRevenue: bucket.upiRevenue,
+          cashApproved: bucket.cashApproved,
+          pendingCashAmount: bucket.pendingCashAmount,
+          byKarigar: [...bucket.byKarigar.values()],
+        });
+      } else {
+        existing.completedCount += bucket.completedCount;
+        existing.cancelledCount += bucket.cancelledCount;
+        existing.totalRevenue += bucket.totalRevenue;
+        existing.upiRevenue += bucket.upiRevenue;
+        existing.cashApproved += bucket.cashApproved;
+        existing.pendingCashAmount += bucket.pendingCashAmount;
+        const merged = new Map((existing.byKarigar || []).map((b) => [String(b.karigarId), { ...b.toObject() }]));
+        for (const [kid, kb] of bucket.byKarigar.entries()) {
+          if (merged.has(kid)) {
+            const m = merged.get(kid);
+            m.completedCount += kb.completedCount;
+            m.revenue += kb.revenue;
+            m.commission += kb.commission;
+          } else {
+            merged.set(kid, kb);
+          }
+        }
+        existing.byKarigar = [...merged.values()];
+        await existing.save();
+      }
+    }
+
+    // Persist CustomerSalonStat rollups
+    for (const cb of custBuckets.values()) {
+      await CustomerSalonStat.updateOne(
+        { salonId: cb.salonId, customerId: cb.customerId },
+        { $inc: { visits: cb.visits, totalSpent: cb.totalSpent }, $max: { lastVisitAt: cb.lastVisitAt } },
+        { upsert: true }
+      );
+    }
+
+    // Now safely delete garbage old Ticket documents!
+    const delRes = await Ticket.deleteMany({ _id: { $in: oldTickets.map((t) => t._id) } });
+    deletedTickets = delRes.deletedCount || 0;
+  }
+
+  // Prune resolved swaps > 1d, old notifications > 2d, old email logs > 7d
+  const baseScope = salonId ? { salonId } : {};
+  const [swapsDel, notifsDel, emailsDel] = await Promise.all([
+    SwapSuggestion.deleteMany({ ...baseScope, status: { $ne: 'pending' }, updatedAt: { $lt: oneDayAgo } }),
+    Notification.deleteMany({ ...baseScope, createdAt: { $lt: twoDaysAgo } }),
+    EmailLog.deleteMany({ ...baseScope, createdAt: { $lt: sevenDaysAgo } }),
+  ]);
+
+  return {
+    deletedTickets,
+    deletedSwaps: swapsDel.deletedCount || 0,
+    deletedNotifications: notifsDel.deletedCount || 0,
+    deletedEmailLogs: emailsDel.deletedCount || 0,
+  };
+}
+
+// Background 2-minute Auto-Swap Escalation Sweep (runs every 10 seconds) + 6-hour garbage cleanup
 function startAutoSwapWorker() {
   setInterval(async () => {
     try {
@@ -346,6 +598,10 @@ function startAutoSwapWorker() {
       // ignore transient errors
     }
   }, 10000);
+
+  // Run cleanup on boot & every 6 hours
+  setTimeout(() => runGarbageCleanup().catch(() => {}), 5000);
+  setInterval(() => runGarbageCleanup().catch(() => {}), 6 * 60 * 60 * 1000);
 }
 
 // ==================== AUTO-SEED ONLY PLANS & SUPER ADMIN ====================
@@ -654,7 +910,10 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
     if (!salon.active) {
-      return res.status(403).json({ error: 'Your salon account is currently paused. Please contact Super Admin.' });
+      return res.status(403).json({
+        error: 'Please connect the app owner, your link expired.',
+        code: 'SALON_PAUSED',
+      });
     }
   }
 
@@ -695,6 +954,16 @@ app.post('/api/auth/register-owner', async (req, res) => {
       return res.status(400).json({ error: 'Salon name, owner name, email, phone & password are required' });
     }
     const emailClean = String(email).toLowerCase().trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+      return res.status(400).json({ error: 'Please enter a valid owner email address' });
+    }
+    const phoneClean = String(phone).trim();
+    if (phoneClean.replace(/\D/g, '').length < 10) {
+      return res.status(400).json({ error: 'Please enter a valid 10-digit phone number' });
+    }
+    if (typeof lat !== 'number' || typeof lng !== 'number' || Number.isNaN(lat) || Number.isNaN(lng)) {
+      return res.status(400).json({ error: 'Live salon GPS location is mandatory before submitting the approval request.' });
+    }
     if (await User.exists({ email: emailClean })) {
       return res.status(409).json({ error: 'Email already registered. Please sign in or wait for approval.' });
     }
@@ -717,7 +986,7 @@ app.post('/api/auth/register-owner', async (req, res) => {
       role: 'owner',
       name: String(ownerName).trim(),
       email: emailClean,
-      phone: String(phone).trim(),
+      phone: phoneClean,
       passwordHash,
     });
 
@@ -730,10 +999,12 @@ app.post('/api/auth/register-owner', async (req, res) => {
       phone: owner.phone,
       city: String(city || '').trim(),
       address: String(address || '').trim(),
-      location: { lat: typeof lat === 'number' ? lat : null, lng: typeof lng === 'number' ? lng : null },
+      location: { lat, lng },
       shopStatus: 'closed',
       approvalStatus: 'pending',
       active: false,
+      paymentDue: true,
+      lastTokenDate: getIstDateStr(),
       planId: plan._id,
     });
 
@@ -851,7 +1122,13 @@ app.post('/api/auth/login-karigar', async (req, res) => {
   }
   const query = mongoose.isValidObjectId(salonId) ? { _id: salonId } : { slug: String(salonId).toLowerCase() };
   const salon = await Salon.findOne(query);
-  if (!salon || !salon.active) return res.status(404).json({ error: 'Salon not found or inactive' });
+  if (!salon) return res.status(404).json({ error: 'Salon not found' });
+  if (!salon.active || salon.approvalStatus === 'rejected') {
+    return res.status(403).json({ error: 'Please connect the app owner, your link expired.', code: 'SALON_PAUSED' });
+  }
+  if (salon.approvalStatus === 'pending') {
+    return res.status(403).json({ error: 'Your salon is pending Super Admin approval.' });
+  }
 
   const karigar = await Karigar.findOne({ salonId: salon._id, phone: String(phone).trim() });
   if (!karigar) return res.status(401).json({ error: 'Employee mobile number not registered in this salon' });
@@ -910,7 +1187,7 @@ app.get('/api/admin/overview', auth(['super_admin']), async (_req, res) => {
       pendingRequests: pendingRequests.length,
       totalMrr: approvedActive.reduce((sum, s) => sum + s.effectivePriceMonthly, 0),
       totalBookings: enrichedSalons.reduce((sum, s) => sum + (s.totalBookingsLifetime || 0), 0),
-      dueCount: enrichedSalons.filter((s) => s.paymentDue).length,
+      dueCount: enrichedSalons.filter((s) => s.paymentDue || s.approvalStatus === 'pending').length,
     },
     plans,
     salons: enrichedSalons,
@@ -979,7 +1256,8 @@ app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
     const passwordHash = await bcrypt.hash(String(password), 10);
     const owner = await User.create({ role: 'owner', name: String(ownerName).trim(), email: emailClean, phone: String(phone).trim(), passwordHash });
 
-    const renewal = new Date(Date.now() + (plan.trialDays || 30) * 86400000);
+    const now = new Date();
+    const renewal = computeRenewalDate(plan, now);
     const salon = await Salon.create({
       slug,
       name: String(salonName).trim(),
@@ -991,26 +1269,37 @@ app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
       address: String(address || '').trim(),
       shopStatus: 'closed',
       approvalStatus: 'approved',
-      approvedAt: new Date(),
+      approvedAt: now,
       active: true,
+      paymentDue: false,
+      lastTokenDate: getIstDateStr(now),
       planId: plan._id,
       customPriceMonthly: customPriceMonthly !== undefined && customPriceMonthly !== '' && customPriceMonthly !== null ? Number(customPriceMonthly) : null,
-      trialEndsAt: renewal,
+      trialEndsAt: plan.code === 'demo' || Number(plan.priceMonthly) === 0 ? renewal : null,
       renewalDate: renewal,
     });
     owner.salonId = salon._id;
     await owner.save();
 
     const appUrl = getPublicAppUrl(req);
-    await sendEmail({
+    const emailSubject = `Welcome to Baari — ${salon.name} is Approved!`;
+    const emailBody = `Hi ${owner.name},\n\nYour salon "${salon.name}" has been created and approved on Baari.\n\nOwner Login: ${appUrl}\nYour Salon Customer Link: ${appUrl}/?salon=${salon.slug}\nPlan: ${plan.name}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nThank you,\nBaari Team`;
+    const emailLog = await sendEmail({
       to: owner.email,
-      subject: `Welcome to Baari — ${salon.name} is Approved!`,
-      body: `Hi ${owner.name},\n\nYour salon "${salon.name}" has been created and approved on Baari.\n\nOwner Login: ${appUrl}\nYour Salon Customer Link: ${appUrl}/?salon=${salon.slug}\n\nThank you,\nBaari Team`,
+      subject: emailSubject,
+      body: emailBody,
       salonId: salon._id,
     });
 
     broadcast('salon:updated', { salonId: String(salon._id) });
-    res.status(201).json({ salon });
+    res.status(201).json({
+      salon,
+      emailStatus: emailLog?.status || 'logged',
+      emailTo: owner.email,
+      emailSubject,
+      emailBody,
+      mailtoUrl: buildMailtoUrl(owner.email, emailSubject, emailBody),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Failed to add salon' });
   }
@@ -1021,26 +1310,42 @@ app.post('/api/admin/salons/:salonId/approve', auth(['super_admin']), async (req
   const salon = await Salon.findById(req.params.salonId).populate('planId');
   if (!salon) return res.status(404).json({ error: 'Salon not found' });
 
-  const renewal = new Date(Date.now() + (salon.planId?.trialDays || 30) * 86400000);
+  const now = new Date();
+  const isFreePlan = !salon.planId || salon.planId.code === 'demo' || Number(salon.planId.priceMonthly) === 0;
+  const markPaid = req.body?.markPaid === true || isFreePlan;
+  const renewal = computeRenewalDate(salon.planId, now);
   salon.approvalStatus = 'approved';
-  salon.approvedAt = new Date();
+  salon.approvedAt = now;
   salon.active = true;
+  salon.paymentDue = !markPaid;
+  salon.lastTokenDate = salon.lastTokenDate || getIstDateStr(now);
   salon.approvalNote = String(req.body?.note || '');
-  salon.trialEndsAt = renewal;
+  salon.trialEndsAt = isFreePlan ? renewal : null;
   salon.renewalDate = renewal;
   await salon.save();
 
   const appUrl = getPublicAppUrl(req);
   const salonUrl = `${appUrl}/?salon=${salon.slug}`;
-  await sendEmail({
+  const emailSubject = `Your Salon Request is Approved — ${salon.name} | Baari`;
+  const emailBody = `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" has been APPROVED by Super Admin.\n\nYou can now log in to your Owner Dashboard:\n${appUrl}\n\nYour dedicated Salon Page / Customer QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari!`;
+  const emailLog = await sendEmail({
     to: salon.ownerEmail,
-    subject: `Your Salon Request is Approved — ${salon.name} | Baari`,
-    body: `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" has been APPROVED by Super Admin.\n\nYou can now log in to your Owner Dashboard:\n${appUrl}\n\nYour dedicated Salon Page / Customer QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari!`,
+    subject: emailSubject,
+    body: emailBody,
     salonId: salon._id,
   });
 
   broadcast('salon:updated', { salonId: String(salon._id) });
-  res.json({ ok: true, salon, salonUrl });
+  res.json({
+    ok: true,
+    salon,
+    salonUrl,
+    emailStatus: emailLog?.status || 'logged',
+    emailTo: salon.ownerEmail,
+    emailSubject,
+    emailBody,
+    mailtoUrl: buildMailtoUrl(salon.ownerEmail, emailSubject, emailBody),
+  });
 });
 
 app.post('/api/admin/salons/:salonId/reject', auth(['super_admin']), async (req, res) => {
@@ -1051,15 +1356,25 @@ app.post('/api/admin/salons/:salonId/reject', auth(['super_admin']), async (req,
   salon.approvalNote = String(req.body?.note || 'Please contact Super Admin for verification.');
   await salon.save();
 
-  await sendEmail({
+  const emailSubject = `Salon Registration Update — ${salon.name}`;
+  const emailBody = `Hi ${salon.ownerName},\n\nYour registration request for "${salon.name}" could not be approved at this time.\nReason: ${salon.approvalNote}\n\nPlease contact our team for assistance.`;
+  const emailLog = await sendEmail({
     to: salon.ownerEmail,
-    subject: `Salon Registration Update — ${salon.name}`,
-    body: `Hi ${salon.ownerName},\n\nYour registration request for "${salon.name}" could not be approved at this time.\nReason: ${salon.approvalNote}\n\nPlease contact our team for assistance.`,
+    subject: emailSubject,
+    body: emailBody,
     salonId: salon._id,
   });
 
   broadcast('salon:updated', { salonId: String(salon._id) });
-  res.json({ ok: true, salon });
+  res.json({
+    ok: true,
+    salon,
+    emailStatus: emailLog?.status || 'logged',
+    emailTo: salon.ownerEmail,
+    emailSubject,
+    emailBody,
+    mailtoUrl: buildMailtoUrl(salon.ownerEmail, emailSubject, emailBody),
+  });
 });
 
 app.delete('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res) => {
@@ -1089,7 +1404,8 @@ app.delete('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res)
 app.patch('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res) => {
   const salon = await Salon.findById(req.params.salonId);
   if (!salon) return res.status(404).json({ error: 'Salon not found' });
-  const { name, ownerName, ownerEmail, phone, city, address, active, planId, customPriceMonthly, paymentDue, renewalDate, featureOverrides } = req.body || {};
+  const wasActive = salon.active;
+  const { name, ownerName, ownerEmail, phone, city, address, active, planId, customPriceMonthly, paymentDue, renewalDate, renewOneMonth, featureOverrides } = req.body || {};
   if (name !== undefined && String(name).trim()) salon.name = String(name).trim();
   if (ownerName !== undefined && String(ownerName).trim()) salon.ownerName = String(ownerName).trim();
   if (ownerEmail !== undefined && String(ownerEmail).trim()) {
@@ -1106,7 +1422,14 @@ app.patch('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res) 
   if (planId) salon.planId = planId;
   if (customPriceMonthly !== undefined) salon.customPriceMonthly = customPriceMonthly === null || customPriceMonthly === '' ? null : Number(customPriceMonthly);
   if (paymentDue !== undefined) salon.paymentDue = Boolean(paymentDue);
-  if (renewalDate) salon.renewalDate = new Date(renewalDate);
+  if (renewOneMonth) {
+    const now = new Date();
+    const currentRenewal = salon.renewalDate && new Date(salon.renewalDate) > now ? new Date(salon.renewalDate) : now;
+    salon.renewalDate = addOneMonth(currentRenewal);
+    salon.paymentDue = false;
+  } else if (renewalDate) {
+    salon.renewalDate = new Date(renewalDate);
+  }
   if (featureOverrides !== undefined && typeof featureOverrides === 'object') {
     salon.featureOverrides = featureOverrides;
     salon.markModified('featureOverrides');
@@ -1114,6 +1437,12 @@ app.patch('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res) 
   await salon.save();
   if (salon.ownerId) {
     await User.updateOne({ _id: salon.ownerId }, { $set: { name: salon.ownerName, email: salon.ownerEmail, phone: salon.phone } });
+  }
+  if (wasActive && !salon.active) {
+    broadcast('salon:paused', {
+      salonId: String(salon._id),
+      message: 'Please connect the app owner, your link expired.',
+    });
   }
   broadcast('salon:updated', { salonId: String(salon._id) });
   res.json({ salon });
@@ -1127,7 +1456,7 @@ app.get('/api/owner/dashboard', auth(['owner']), async (req, res) => {
   const features = getEffectiveFeatures(salon.planId, salon);
   const startOfToday = getStartOfToday();
 
-  const [services, karigars, holidays, leaves, activeTickets, todayCompleted, swaps, notifications, salonCustomers] = await Promise.all([
+  const [services, karigars, holidays, leaves, activeTickets, todayCompleted, swaps, notifications, salonCustomers, dailySummaries, archivedFeedbacks, customerStats] = await Promise.all([
     Service.find({ salonId: salon._id }).sort({ createdAt: 1 }).lean(),
     Karigar.find({ salonId: salon._id }).select('-loginPinHash').sort({ createdAt: 1 }).lean(),
     Holiday.find({ salonId: salon._id }).sort({ date: 1 }).lean(),
@@ -1142,6 +1471,9 @@ app.get('/api/owner/dashboard', auth(['owner']), async (req, res) => {
       .sort({ createdAt: -1 })
       .limit(100)
       .lean(),
+    DailySummary.find({ salonId: salon._id }).sort({ date: -1 }).limit(30).lean(),
+    Feedback.find({ salonId: salon._id }).sort({ ratedAt: -1, salonRatedAt: -1 }).limit(80).lean(),
+    CustomerSalonStat.find({ salonId: salon._id }).lean(),
   ]);
 
   const pendingCash = await Ticket.find({
@@ -1151,7 +1483,7 @@ app.get('/api/owner/dashboard', auth(['owner']), async (req, res) => {
     status: { $ne: 'cancelled' },
   }).lean();
 
-  const ratedTickets = await Ticket.find({
+  const liveRatedTickets = await Ticket.find({
     salonId: salon._id,
     $or: [{ rating: { $ne: null } }, { salonRating: { $ne: null } }],
   })
@@ -1159,33 +1491,51 @@ app.get('/api/owner/dashboard', auth(['owner']), async (req, res) => {
     .limit(60)
     .lean();
 
+  // Merge live rated tickets + permanently archived Feedback docs (dedup by ticketId)
+  const feedbackMap = new Map();
+  for (const fb of archivedFeedbacks) {
+    feedbackMap.set(String(fb.ticketId || fb._id), fb);
+  }
+  for (const tk of liveRatedTickets) {
+    feedbackMap.set(String(tk._id), tk);
+  }
+  const ratedTickets = [...feedbackMap.values()].slice(0, 80);
+
   const byKarigar = await Promise.all(
     karigars.map(async (k) => {
       const doneToday = todayCompleted.filter((t) => String(t.karigarId) === String(k._id));
-      const lifetimeCount = await Ticket.countDocuments({ salonId: salon._id, karigarId: k._id, status: 'completed' });
       const revenue = doneToday.reduce((s, t) => s + t.totalPrice, 0);
       return {
         karigarId: k._id,
         name: k.name,
         completedCount: doneToday.length,
-        lifetimeCount,
+        lifetimeCount: Math.max(k.totalCuttingsLifetime || 0, doneToday.length),
         revenue,
         commission: Math.round((revenue * k.commissionPercent) / 100),
       };
     })
   );
 
-  // Enrich customer directory with visit counts strictly inside THIS salon
+  // Enrich customer directory combining permanent CustomerSalonStat + today's live completed tickets
+  const statMap = new Map(customerStats.map((cs) => [String(cs.customerId), cs]));
+  const startOfTodayMs = startOfToday.getTime();
   const customers = await Promise.all(
     salonCustomers.map(async (c) => {
-      const cTickets = await Ticket.find({ salonId: salon._id, customerId: c._id, status: 'completed' }).select('totalPrice').lean();
+      const archived = statMap.get(String(c._id)) || { visits: 0, totalSpent: 0 };
+      const todayCTickets = todayCompleted.filter((t) => String(t.customerId) === String(c._id) && t.completedAt && new Date(t.completedAt).getTime() >= startOfTodayMs);
       return {
         ...c,
-        visits: cTickets.length,
-        totalSpent: cTickets.reduce((s, x) => s + x.totalPrice, 0),
+        visits: archived.visits + todayCTickets.length,
+        totalSpent: archived.totalSpent + todayCTickets.reduce((s, x) => s + x.totalPrice, 0),
       };
     })
   );
+
+  const oldTicketCount = await Ticket.countDocuments({
+    salonId: salon._id,
+    status: { $in: ['completed', 'cancelled', 'no_show'] },
+    updatedAt: { $lt: startOfToday },
+  });
 
   res.json({
     salon: { ...salon, effectivePriceMonthly: getEffectivePrice(salon.planId, salon), features },
@@ -1200,6 +1550,8 @@ app.get('/api/owner/dashboard', auth(['owner']), async (req, res) => {
     swaps,
     notifications,
     customers,
+    dailySummaries,
+    oldTicketCount,
     stats: {
       inServiceCount: activeTickets.filter((t) => t.status === 'in_service').length,
       waitingCount: activeTickets.filter((t) => t.status === 'waiting').length,
@@ -1219,32 +1571,69 @@ app.get('/api/owner/karigars/:id/details', auth(['owner']), async (req, res) => 
   if (!k) return res.status(404).json({ error: 'Employee not found' });
 
   const startOfToday = getStartOfToday();
-  const [allCompleted, leaves] = await Promise.all([
+  const [liveCompleted, archivedFeedbacks, summaries, leaves] = await Promise.all([
     Ticket.find({ salonId: req.user.salonId, karigarId: k._id, status: 'completed' }).sort({ completedAt: -1 }).lean(),
+    Feedback.find({ salonId: req.user.salonId, karigarId: k._id, rating: { $ne: null } }).sort({ ratedAt: -1 }).lean(),
+    DailySummary.find({ salonId: req.user.salonId, 'byKarigar.karigarId': k._id }).lean(),
     LeaveRequest.find({ salonId: req.user.salonId, karigarId: k._id }).sort({ createdAt: -1 }).lean(),
   ]);
 
-  const todayDone = allCompleted.filter((t) => t.completedAt && new Date(t.completedAt) >= startOfToday);
-  const feedbacks = allCompleted.filter((t) => t.rating != null).map((t) => ({
-    _id: t._id,
-    tokenNumber: t.tokenNumber,
-    customerName: t.customerName,
-    customerPhone: t.customerPhone,
-    rating: t.rating,
-    reviewText: t.reviewText,
-    ratedAt: t.ratedAt,
-    services: t.serviceSnapshots?.map((s) => s.name).join(', ') || '',
-  }));
+  const todayDone = liveCompleted.filter((t) => t.completedAt && new Date(t.completedAt) >= startOfToday);
+  const archivedRev = summaries.reduce((sum, ds) => {
+    const row = (ds.byKarigar || []).find((b) => String(b.karigarId) === String(k._id));
+    return sum + (row?.revenue || 0);
+  }, 0);
+  const archivedCount = summaries.reduce((sum, ds) => {
+    const row = (ds.byKarigar || []).find((b) => String(b.karigarId) === String(k._id));
+    return sum + (row?.completedCount || 0);
+  }, 0);
+
+  const fbMap = new Map();
+  for (const fb of archivedFeedbacks) {
+    fbMap.set(String(fb.ticketId || fb._id), {
+      _id: fb._id,
+      tokenNumber: fb.tokenNumber,
+      customerName: fb.customerName,
+      customerPhone: fb.customerPhone,
+      rating: fb.rating,
+      reviewText: fb.reviewText,
+      ratedAt: fb.ratedAt,
+      services: fb.servicesSummary || '',
+    });
+  }
+  for (const t of liveCompleted.filter((x) => x.rating != null)) {
+    fbMap.set(String(t._id), {
+      _id: t._id,
+      tokenNumber: t.tokenNumber,
+      customerName: t.customerName,
+      customerPhone: t.customerPhone,
+      rating: t.rating,
+      reviewText: t.reviewText,
+      ratedAt: t.ratedAt,
+      services: t.serviceSnapshots?.map((s) => s.name).join(', ') || '',
+    });
+  }
 
   res.json({
     karigar: k,
     todayCount: todayDone.length,
     todayRevenue: todayDone.reduce((s, t) => s + t.totalPrice, 0),
-    lifetimeCount: allCompleted.length,
-    lifetimeRevenue: allCompleted.reduce((s, t) => s + t.totalPrice, 0),
-    feedbacks,
+    lifetimeCount: Math.max(k.totalCuttingsLifetime || 0, archivedCount + liveCompleted.length),
+    lifetimeRevenue: archivedRev + liveCompleted.reduce((s, t) => s + t.totalPrice, 0),
+    feedbacks: [...fbMap.values()],
     leaves,
   });
+});
+
+// Owner manually triggers MongoDB garbage cleanup (rolls up cash flow, ratings & customer stats, deletes old tokens!)
+app.post('/api/owner/cleanup', auth(['owner']), async (req, res) => {
+  try {
+    const result = await runGarbageCleanup({ salonId: req.user.salonId });
+    broadcast('salon:updated', { salonId: String(req.user.salonId) });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Cleanup failed' });
+  }
 });
 
 // Owner creates (or links existing) customer account strictly to THIS salon!
@@ -1329,6 +1718,44 @@ app.post('/api/owner/customers/:id/reset-password', auth(['owner']), async (req,
   res.json({ generatedPassword: newPassword, phone: customer.phone, name: customer.name });
 });
 
+app.delete('/api/owner/customers/:id', auth(['owner']), async (req, res) => {
+  try {
+    const salonId = req.user.salonId;
+    const customer = await User.findOne({
+      _id: req.params.id,
+      role: 'customer',
+      $or: [{ allowedSalonIds: salonId }, { createdBySalonId: salonId }, { salonId }],
+    });
+    if (!customer) return res.status(404).json({ error: 'Customer not found in your salon' });
+
+    // Remove any waiting tokens for this customer in THIS salon
+    await Ticket.deleteMany({ salonId, customerId: customer._id, status: 'waiting' });
+
+    const remainingSalons = (customer.allowedSalonIds || []).filter((id) => String(id) !== String(salonId));
+    const belongsToOtherSalon = remainingSalons.length > 0;
+    const createdByOther = customer.createdBySalonId && String(customer.createdBySalonId) !== String(salonId);
+
+    if (!belongsToOtherSalon && !createdByOther) {
+      await User.deleteOne({ _id: customer._id });
+    } else {
+      customer.allowedSalonIds = remainingSalons;
+      if (String(customer.salonId) === String(salonId)) {
+        customer.salonId = remainingSalons[0] || null;
+      }
+      if (String(customer.createdBySalonId) === String(salonId)) {
+        customer.createdBySalonId = remainingSalons[0] || null;
+      }
+      await customer.save();
+    }
+
+    broadcast('queue:updated', { salonId: String(salonId) });
+    broadcast('salon:updated', { salonId: String(salonId) });
+    res.json({ ok: true, deletedAccount: !belongsToOtherSalon && !createdByOther });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to delete customer' });
+  }
+});
+
 app.patch('/api/owner/salon', auth(['owner']), async (req, res) => {
   const salon = await Salon.findById(req.user.salonId);
   if (!salon) return res.status(404).json({ error: 'Salon not found' });
@@ -1336,7 +1763,10 @@ app.patch('/api/owner/salon', auth(['owner']), async (req, res) => {
   if (name !== undefined && String(name).trim()) salon.name = String(name).trim();
   if (ownerName !== undefined && String(ownerName).trim()) salon.ownerName = String(ownerName).trim();
   if (phone !== undefined && String(phone).trim()) salon.phone = String(phone).trim();
-  if (shopStatus && ['open', 'break', 'closed'].includes(shopStatus)) salon.shopStatus = shopStatus;
+  if (shopStatus && ['open', 'break', 'closed'].includes(shopStatus)) {
+    salon.shopStatus = shopStatus;
+    if (shopStatus === 'open') ensureDailyTokenReset(salon);
+  }
   if (address !== undefined) salon.address = String(address).trim();
   if (city !== undefined) salon.city = String(city).trim();
   if (location && typeof location.lat === 'number' && typeof location.lng === 'number') salon.location = { lat: location.lat, lng: location.lng };
@@ -1647,6 +2077,7 @@ app.post('/api/tickets', auth(['customer', 'owner']), async (req, res) => {
   const effectivePayMethod = paymentMethod === 'upi_qr' && !features.onlinePayments ? 'cash_now' : paymentMethod || 'cash';
   const paymentStatus = effectivePayMethod === 'upi_qr' ? 'paid' : effectivePayMethod === 'cash_now' ? 'pending_approval' : 'unpaid';
 
+  ensureDailyTokenReset(salon);
   salon.tokenCounter += 1;
   salon.totalBookingsLifetime += 1;
   await salon.save();
@@ -1690,13 +2121,168 @@ app.post('/api/tickets', auth(['customer', 'owner']), async (req, res) => {
   res.status(201).json({ ticket, generatedCredentials });
 });
 
+// Batch / Multi-Member Family Token Booking (1 person generates multiple tokens for Man / Woman / Child etc.)
+app.post('/api/tickets/batch', auth(['customer', 'owner']), async (req, res) => {
+  try {
+    const { salonId, customerName, customerPhone, members, source, paymentMethod, location } = req.body || {};
+    const targetSalonId = req.user.role === 'owner' ? req.user.salonId : salonId;
+    if (!targetSalonId || !Array.isArray(members) || members.length === 0) {
+      return res.status(400).json({ error: 'Salon and at least one member with services are required' });
+    }
+    if (members.length > 10) {
+      return res.status(400).json({ error: 'Maximum 10 tokens can be booked at once.' });
+    }
+
+    const salon = await Salon.findById(targetSalonId).populate('planId');
+    if (!isSalonApproved(salon)) return res.status(404).json({ error: 'Salon unavailable' });
+    if (req.user.role === 'customer' && salon.shopStatus === 'closed') return res.status(400).json({ error: 'Salon is currently closed' });
+
+    const features = getEffectiveFeatures(salon.planId, salon);
+    const effectivePayMethod = paymentMethod === 'upi_qr' && !features.onlinePayments ? 'cash_now' : paymentMethod || 'cash';
+    const paymentStatus = effectivePayMethod === 'upi_qr' ? 'paid' : effectivePayMethod === 'cash_now' ? 'pending_approval' : 'unpaid';
+
+    // Link/create customer account when owner issues walk-in tokens with phone
+    let customerId = req.user.role === 'customer' ? req.user.sub : null;
+    let generatedCredentials = null;
+    const cleanPhone = String(customerPhone || '').trim();
+    if (req.user.role === 'owner' && cleanPhone.length >= 6) {
+      let existingCust = await User.findOne({ role: 'customer', phone: cleanPhone, isGuest: false });
+      if (!existingCust) {
+        const rawPass = generatePassword();
+        existingCust = await User.create({
+          role: 'customer',
+          name: String(customerName || members[0]?.label || 'Guest').trim(),
+          phone: cleanPhone,
+          passwordHash: await bcrypt.hash(rawPass, 10),
+          salonId: salon._id,
+          createdBySalonId: salon._id,
+          allowedSalonIds: [salon._id],
+          isGuest: false,
+        });
+        generatedCredentials = {
+          phone: cleanPhone,
+          password: rawPass,
+          loginUrl: `${getPublicAppUrl(req)}/?salon=${salon.slug}`,
+        };
+      } else if (!existingCust.allowedSalonIds.some((id) => String(id) === String(salon._id))) {
+        existingCust.allowedSalonIds.push(salon._id);
+        await existingCust.save();
+      }
+      customerId = existingCust._id;
+    }
+
+    ensureDailyTokenReset(salon);
+
+    let locObj = { lat: null, lng: null, distanceKm: null, permissionState: 'prompt', updatedAt: null };
+    if (location && typeof location.lat === 'number' && typeof location.lng === 'number') {
+      const dist =
+        salon.location?.lat != null && salon.location?.lng != null
+          ? haversineKm(location.lat, location.lng, salon.location.lat, salon.location.lng)
+          : null;
+      locObj = { lat: location.lat, lng: location.lng, distanceKm: dist, permissionState: 'granted', updatedAt: new Date() };
+    }
+
+    const createdTickets = [];
+    const baseTime = Date.now();
+    const baseName = String(customerName || req.user.name || 'Guest').trim();
+
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i] || {};
+      if (!Array.isArray(m.serviceIds) || m.serviceIds.length === 0) continue;
+      const services = await Service.find({ _id: { $in: m.serviceIds }, salonId: salon._id, active: true }).lean();
+      if (services.length === 0) continue;
+
+      const totalPrice = services.reduce((s, sv) => s + sv.price, 0);
+      const estimatedDurationMin = services.reduce((s, sv) => s + sv.durationMin, 0);
+
+      let assignedKarigar = null;
+      let autoAssigned = false;
+      if (m.karigarId) {
+        assignedKarigar = await Karigar.findOne({ _id: m.karigarId, salonId: salon._id, status: { $ne: 'on_leave' } });
+      }
+      if (!assignedKarigar) {
+        const bookable = await Karigar.find({ salonId: salon._id, status: { $ne: 'on_leave' } });
+        if (bookable.length > 0) {
+          const scored = await Promise.all(bookable.map(async (k) => ({ k, ...(await computeKarigarWait(k, salon._id)) })));
+          scored.sort((a, b) => a.waitMin - b.waitMin);
+          assignedKarigar = scored[0].k;
+          autoAssigned = true;
+        }
+      }
+
+      salon.tokenCounter += 1;
+      salon.totalBookingsLifetime += 1;
+      const category = String(m.category || '').trim();
+      const label = String(m.label || '').trim();
+      const memberDisplayName =
+        members.length === 1 && !label
+          ? baseName
+          : label
+          ? category && !label.toLowerCase().includes(category.toLowerCase())
+            ? `${label} (${category})`
+            : label
+          : `${baseName} - ${category || `Member ${i + 1}`}`;
+
+      const tk = await Ticket.create({
+        salonId: salon._id,
+        tokenNumber: salon.tokenCounter,
+        customerId,
+        customerName: memberDisplayName,
+        customerPhone: cleanPhone,
+        serviceIds: services.map((s) => s._id),
+        serviceSnapshots: services.map((s) => ({ name: s.name, nameHi: s.nameHi, price: s.price, durationMin: s.durationMin })),
+        totalPrice,
+        estimatedDurationMin,
+        karigarId: assignedKarigar?._id || null,
+        autoAssigned,
+        source: req.user.role === 'owner' ? source || 'walk_in' : source || 'app',
+        paymentMethod: effectivePayMethod,
+        paymentStatus,
+        queueOrderAt: new Date(baseTime + i * 50),
+        location: locObj,
+      });
+      createdTickets.push(tk);
+    }
+
+    if (createdTickets.length === 0) {
+      return res.status(400).json({ error: 'Please select at least one valid service for a member' });
+    }
+    await salon.save();
+
+    const tokenListStr = createdTickets.map((t) => `#${t.tokenNumber} ${t.customerName}`).join(', ');
+    const grandTotal = createdTickets.reduce((s, t) => s + t.totalPrice, 0);
+    await Notification.create({
+      salonId: salon._id,
+      target: 'owner',
+      title:
+        effectivePayMethod === 'cash_now'
+          ? `💵 Cash-Now (${createdTickets.length} tokens) — ₹${grandTotal}`
+          : `New Group Tokens (${createdTickets.length})`,
+      body: `${tokenListStr} — Total ₹${grandTotal}`,
+      type: effectivePayMethod === 'cash_now' ? 'payment' : 'info',
+    });
+
+    broadcast('queue:updated', { salonId: String(salon._id), count: createdTickets.length });
+    res.status(201).json({ tickets: createdTickets, ticket: createdTickets[0], generatedCredentials });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Batch booking failed' });
+  }
+});
+
 app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
   const user = await User.findById(req.user.sub).lean();
-  const tickets = await Ticket.find({ customerId: req.user.sub })
+  const tickets = await Ticket.find({
+    customerId: req.user.sub,
+    // Return active tokens + only unrated completed tokens waiting for the 2-step rating popup
+    $or: [
+      { status: { $in: ['waiting', 'in_service'] } },
+      { status: 'completed', ratingPrompted: true, $or: [{ rating: null }, { salonRating: null }] },
+    ],
+  })
     .populate('salonId', 'name slug city address phone shopStatus location settings salonRatingAvg salonRatingCount')
     .populate('karigarId', 'name specialty status avatarColor')
-    .sort({ createdAt: -1 })
-    .limit(12)
+    .sort({ queueOrderAt: 1, createdAt: -1 })
+    .limit(20)
     .lean();
 
   const enriched = await Promise.all(
@@ -1705,6 +2291,7 @@ app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
       let peopleAhead = 0;
       let waitMin = 0;
       let isNextUp = false;
+      let nowServingToken = null;
       if ((tk.status === 'waiting' || tk.status === 'in_service') && tk.karigarId && tk.salonId) {
         const line = await Ticket.find({
           salonId: tk.salonId._id,
@@ -1715,6 +2302,7 @@ app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
           .lean();
         const inChair = line.filter((x) => x.status === 'in_service');
         const waiting = line.filter((x) => x.status === 'waiting');
+        nowServingToken = inChair[0]?.tokenNumber ?? null;
         if (tk.status === 'in_service') {
           position = 1;
         } else {
@@ -1728,7 +2316,7 @@ app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
           }
         }
       }
-      return { ...tk, live: { position, peopleAhead, waitMin, isNextUp } };
+      return { ...tk, live: { position, peopleAhead, waitMin, isNextUp, nowServingToken } };
     })
   );
 
@@ -1981,6 +2569,7 @@ app.post('/api/tickets/:id/rate', auth(['customer']), async (req, res) => {
   ticket.reviewText = String(reviewText || '').trim();
   ticket.ratedAt = new Date();
   await ticket.save();
+  await upsertFeedbackFromTicket(ticket).catch(() => {});
 
   if (ticket.karigarId) {
     const k = await Karigar.findById(ticket.karigarId);
@@ -2011,6 +2600,7 @@ app.post('/api/tickets/:id/rate-salon', auth(['customer']), async (req, res) => 
   ticket.salonReviewText = String(reviewText || '').trim();
   ticket.salonRatedAt = new Date();
   await ticket.save();
+  await upsertFeedbackFromTicket(ticket).catch(() => {});
 
   const salon = await Salon.findById(ticket.salonId);
   if (salon) {
