@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #faf7f2;
+    color: #1c1917;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.card-warm {
+  background: #ffffff;
+  border: 1px solid rgba(28, 25, 23, 0.08);
+  box-shadow: 0 2px 12px rgba(28, 25, 23, 0.04);
+}
+
+.card-hero {
+  background: linear-gradient(135deg, #1c1917 0%, #292524 65%, #431407 100%);
+  color: #faf7f2;
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.97);
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 12px rgba(225, 29, 72, 0);
+  }
+  100% {
+    transform: scale(0.97);
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+  }
+}
+
+.pulse-alarm {
+  animation: pulseRing 1.8s infinite;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #qr-poster-print,
+  #qr-poster-print * {
+    visibility: visible;
+  }
+  #qr-poster-print {
+    position: fixed;
+    inset: 0;
+    background: white;
+    padding: 32px;
+    border: none;
+    box-shadow: none;
+    z-index: 9999;
+  }
+}
