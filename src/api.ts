@@ -44,16 +44,43 @@ export async function api<T = unknown>(
 }
 
 export function subscribeRealtime(onEvent: (event: string, payload: unknown) => void): () => void {
-  const es = new EventSource('/api/events');
-  const handler = (name: string) => (e: MessageEvent) => {
+  let sseConnected = false;
+  let es: EventSource | null = null;
+  try {
+    es = new EventSource('/api/events');
+    const handler = (name: string) => (e: MessageEvent) => {
+      try {
+        onEvent(name, JSON.parse(e.data));
+      } catch {
+        onEvent(name, {});
+      }
+    };
+    es.addEventListener('connected', () => {
+      sseConnected = true;
+    });
+    es.addEventListener('queue:updated', handler('queue:updated'));
+    es.addEventListener('salon:updated', handler('salon:updated'));
+    es.addEventListener('plans:updated', handler('plans:updated'));
+    es.onerror = () => {
+      sseConnected = false;
+    };
+  } catch {
+    sseConnected = false;
+  }
+
+  // Fallback polling for serverless hosts (e.g. Vercel) where long-lived SSE closes
+  const poll = setInterval(() => {
+    if (!sseConnected && document.visibilityState === 'visible') {
+      onEvent('poll', {});
+    }
+  }, 8000);
+
+  return () => {
+    clearInterval(poll);
     try {
-      onEvent(name, JSON.parse(e.data));
+      es?.close();
     } catch {
-      onEvent(name, {});
+      // ignore
     }
   };
-  es.addEventListener('queue:updated', handler('queue:updated'));
-  es.addEventListener('salon:updated', handler('salon:updated'));
-  es.addEventListener('plans:updated', handler('plans:updated'));
-  return () => es.close();
 }

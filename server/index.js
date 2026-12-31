@@ -33,14 +33,53 @@ const JWT_SECRET = process.env.JWT_SECRET || 'baari_dev_secret_change_me';
 const PUBLIC_APP_URL = process.env.PUBLIC_APP_URL || 'http://localhost:5173';
 const AUTO_SWAP_MINUTES = 2;
 
-if (!MONGODB_URI) {
-  console.error('❌ MONGODB_URI is missing in server/.env');
-  process.exit(1);
-}
-
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '2mb' }));
+
+// Cached MongoDB connection & one-time seed (works for BOTH local Express AND Vercel Serverless!)
+let connectPromise = null;
+let seededOnce = false;
+
+async function ensureConnected() {
+  if (!MONGODB_URI) {
+    throw new Error('MONGODB_URI environment variable is missing.');
+  }
+  if (mongoose.connection.readyState !== 1) {
+    if (!connectPromise) {
+      connectPromise = mongoose
+        .connect(MONGODB_URI, { dbName: MONGODB_DB_NAME })
+        .catch((err) => {
+          connectPromise = null;
+          throw err;
+        });
+    }
+    await connectPromise;
+  }
+  if (!seededOnce) {
+    seededOnce = true;
+    await seedSystemDefaults().catch((err) => {
+      seededOnce = false;
+      console.error('Seed error:', err.message);
+    });
+  }
+}
+
+// Run DB connect + overdue 2-min auto-swap sweep on API requests (serverless-safe!)
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health' && mongoose.connection.readyState === 1) return next();
+  try {
+    await ensureConnected();
+    if (req.method === 'GET' || req.method === 'POST') {
+      SwapSuggestion.find({ status: 'pending', autoApproveAt: { $lte: new Date() } })
+        .then((due) => Promise.all(due.map((sw) => executeSwapApproval(sw, true))))
+        .catch(() => {});
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: `Database connection error: ${err.message}` });
+  }
+});
 
 // ==================== SSE REALTIME HUB ====================
 const sseClients = new Set();
@@ -2010,12 +2049,11 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-// ==================== BOOT ====================
+// ==================== BOOT (LOCAL / VPS ONLY — VERCEL USES /api/index.js) ====================
 async function start() {
   try {
-    await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DB_NAME });
+    await ensureConnected();
     console.log(`✅ Connected to MongoDB Atlas (database: ${MONGODB_DB_NAME})`);
-    await seedSystemDefaults();
     startAutoSwapWorker();
     app.listen(PORT, () => {
       console.log(`🚀 Baari API listening on http://localhost:${PORT}`);
@@ -2028,4 +2066,9 @@ async function start() {
   }
 }
 
-start();
+if (!process.env.VERCEL) {
+  start();
+}
+
+export { app, ensureConnected };
+export default app;

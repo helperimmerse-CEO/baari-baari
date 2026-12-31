@@ -96,7 +96,7 @@ export function App() {
     <div className="bg-rose-700 text-white text-xs font-semibold px-4 py-2 text-center flex items-center justify-center gap-2">
       <WifiOff className="w-4 h-4 shrink-0" />
       <span>
-        Backend API / MongoDB Atlas unreachable — whitelist your IP in Atlas (Network Access → 0.0.0.0/0 or current IP) and run <code>npm run dev</code>.
+        Backend API / MongoDB Atlas unreachable — check Vercel Environment Variables &amp; Atlas Network Access (`0.0.0.0/0`), or run <code>npm run dev</code> locally.
       </span>
     </div>
   ) : null;
