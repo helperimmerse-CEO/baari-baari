@@ -65,9 +65,37 @@ async function ensureConnected() {
   }
 }
 
+function getPublicAppUrl(req) {
+  if (process.env.PUBLIC_APP_URL) return process.env.PUBLIC_APP_URL.replace(/\/$/, '');
+  if (req) {
+    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = (req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    if (host) return `${proto}://${host}`;
+  }
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
+  return PUBLIC_APP_URL;
+}
+
 // Run DB connect + overdue 2-min auto-swap sweep on API requests (serverless-safe!)
 app.use('/api', async (req, res, next) => {
-  if (req.path === '/health' && mongoose.connection.readyState === 1) return next();
+  if (req.path === '/health') {
+    try {
+      await ensureConnected();
+      return res.json({
+        ok: true,
+        dbState: 'connected',
+        dbName: mongoose.connection.name,
+      });
+    } catch (err) {
+      return res.status(503).json({
+        ok: false,
+        dbState: 'disconnected',
+        reason: err.message.includes('MONGODB_URI')
+          ? 'MONGODB_URI is not configured on the host server.'
+          : 'Cannot reach MongoDB Atlas (check Atlas Network Access whitelist).',
+      });
+    }
+  }
   try {
     await ensureConnected();
     if (req.method === 'GET' || req.method === 'POST') {
@@ -973,10 +1001,11 @@ app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
     owner.salonId = salon._id;
     await owner.save();
 
+    const appUrl = getPublicAppUrl(req);
     await sendEmail({
       to: owner.email,
       subject: `Welcome to Baari — ${salon.name} is Approved!`,
-      body: `Hi ${owner.name},\n\nYour salon "${salon.name}" has been created and approved on Baari.\n\nOwner Login: ${PUBLIC_APP_URL}\nYour Salon Customer Link: ${PUBLIC_APP_URL}/?salon=${salon.slug}\n\nThank you,\nBaari Team`,
+      body: `Hi ${owner.name},\n\nYour salon "${salon.name}" has been created and approved on Baari.\n\nOwner Login: ${appUrl}\nYour Salon Customer Link: ${appUrl}/?salon=${salon.slug}\n\nThank you,\nBaari Team`,
       salonId: salon._id,
     });
 
@@ -1001,11 +1030,12 @@ app.post('/api/admin/salons/:salonId/approve', auth(['super_admin']), async (req
   salon.renewalDate = renewal;
   await salon.save();
 
-  const salonUrl = `${PUBLIC_APP_URL}/?salon=${salon.slug}`;
+  const appUrl = getPublicAppUrl(req);
+  const salonUrl = `${appUrl}/?salon=${salon.slug}`;
   await sendEmail({
     to: salon.ownerEmail,
     subject: `Your Salon Request is Approved — ${salon.name} | Baari`,
-    body: `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" has been APPROVED by Super Admin.\n\nYou can now log in to your Owner Dashboard:\n${PUBLIC_APP_URL}\n\nYour dedicated Salon Page / Customer QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari!`,
+    body: `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" has been APPROVED by Super Admin.\n\nYou can now log in to your Owner Dashboard:\n${appUrl}\n\nYour dedicated Salon Page / Customer QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari!`,
     salonId: salon._id,
   });
 
@@ -1228,7 +1258,7 @@ app.post('/api/owner/customers', auth(['owner']), async (req, res) => {
 
     const salon = await Salon.findById(req.user.salonId).lean();
     if (!salon) return res.status(404).json({ error: 'Salon not found' });
-    const inviteUrl = `${PUBLIC_APP_URL}/?salon=${salon.slug}`;
+    const inviteUrl = `${getPublicAppUrl(req)}/?salon=${salon.slug}`;
 
     let existing = await User.findOne({ role: 'customer', phone: cleanPhone, isGuest: false });
     if (existing) {
@@ -1605,7 +1635,7 @@ app.post('/api/tickets', auth(['customer', 'owner']), async (req, res) => {
       generatedCredentials = {
         phone: cleanPhone,
         password: rawPass,
-        loginUrl: `${PUBLIC_APP_URL}/?salon=${salon.slug}`,
+        loginUrl: `${getPublicAppUrl(req)}/?salon=${salon.slug}`,
       };
     } else if (!existingCust.allowedSalonIds.some((id) => String(id) === String(salon._id))) {
       existingCust.allowedSalonIds.push(salon._id);

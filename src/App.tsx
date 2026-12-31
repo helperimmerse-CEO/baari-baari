@@ -29,7 +29,7 @@ export function App() {
   const [lang, setLang] = useState<Lang>('en');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
-  const [apiOffline, setApiOffline] = useState(false);
+  const [apiOfflineReason, setApiOfflineReason] = useState<string>('');
   const [salonSlug, setSalonSlug] = useState<string | null>(initial.salon);
   const [reloadSignal, setReloadSignal] = useState(0);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
@@ -48,9 +48,15 @@ export function App() {
   useEffect(() => {
     const checkHealth = () => {
       fetch('/api/health')
-        .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((d) => setApiOffline(d.dbState !== 'connected'))
-        .catch(() => setApiOffline(true));
+        .then(async (r) => {
+          const d = await r.json().catch(() => null);
+          if (r.ok && d?.dbState === 'connected') {
+            setApiOfflineReason('');
+          } else {
+            setApiOfflineReason(d?.reason || 'API server is not responding.');
+          }
+        })
+        .catch(() => setApiOfflineReason('API server is unreachable.'));
     };
     checkHealth();
     const timer = setInterval(checkHealth, 15000);
@@ -92,12 +98,10 @@ export function App() {
     return <TvScreenView slug={initial.tv} />;
   }
 
-  const offlineBanner = apiOffline ? (
+  const offlineBanner = apiOfflineReason ? (
     <div className="bg-rose-700 text-white text-xs font-semibold px-4 py-2 text-center flex items-center justify-center gap-2">
       <WifiOff className="w-4 h-4 shrink-0" />
-      <span>
-        Backend API / MongoDB Atlas unreachable — check Vercel Environment Variables &amp; Atlas Network Access (`0.0.0.0/0`), or run <code>npm run dev</code> locally.
-      </span>
+      <span>{apiOfflineReason}</span>
     </div>
   ) : null;
 
