@@ -579,7 +579,9 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
                 <input value={newSalon.address} onChange={(e) => setNewSalon({ ...newSalon, address: e.target.value })} placeholder={t(lang, 'Address', 'पता')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <select value={newSalon.planId || data.plans[0]?._id || ''} onChange={(e) => setNewSalon({ ...newSalon, planId: e.target.value })} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm font-semibold">
                   {data.plans.map((p) => (
-                    <option key={p._id} value={p._id}>{p.name} (₹{p.priceMonthly}/mo)</option>
+                    <option key={p._id} value={p._id}>
+                      {p.name} ({p.priceMonthly === 0 ? 'Free' : `₹${p.priceMonthly}/mo`}{p.trialDays > 0 ? ` • ${p.trialDays} days` : ''})
+                    </option>
                   ))}
                 </select>
                 <input type="number" min={0} value={newSalon.customPriceMonthly} onChange={(e) => setNewSalon({ ...newSalon, customPriceMonthly: e.target.value })} placeholder={t(lang, 'Custom Price ₹/mo (optional)', 'कस्टम प्राइस ₹ (वैकल्पिक)')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />

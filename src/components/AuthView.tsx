@@ -366,7 +366,12 @@ export const AuthView: React.FC<Props> = ({
                       <div className="text-sm font-extrabold text-[#C2410C]">
                         {p.priceMonthly === 0 ? 'Free Trial' : `${formatMoney(p.priceMonthly)}/mo`}
                       </div>
-                      <div className="text-[10px] text-stone-500">Up to {p.maxKarigars} staff</div>
+                      <div className="text-[10px] text-stone-500">
+                        Up to {p.maxKarigars} staff
+                        {p.trialDays > 0 ? (
+                          <span className="font-bold text-stone-700"> • {p.trialDays} days</span>
+                        ) : null}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -506,7 +511,12 @@ export const AuthView: React.FC<Props> = ({
                     </div>
                     <div className="grid sm:grid-cols-2 gap-3">
                       <select value={selectedPlan} onChange={(e) => setSelectedPlan(e.target.value)} className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm font-semibold">
-                        {plans.map((p) => <option key={p._id} value={p.code}>{p.name} — {p.priceMonthly === 0 ? 'Free' : `₹${p.priceMonthly}/mo`}</option>)}
+                        {plans.map((p) => (
+                          <option key={p._id} value={p.code}>
+                            {p.name} — {p.priceMonthly === 0 ? 'Free' : `₹${p.priceMonthly}/mo`}
+                            {p.trialDays > 0 ? ` (${p.trialDays} days)` : ''}
+                          </option>
+                        ))}
                       </select>
                       <div className="relative">
                         <input required type={showPass ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Create Password *" className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm pr-10" />
