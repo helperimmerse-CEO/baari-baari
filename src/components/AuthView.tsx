@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   Scissors,
+  Stethoscope,
   User,
   Wrench,
   Store,
+  Hospital,
   ShieldCheck,
   MapPin,
   Loader2,
@@ -18,14 +20,16 @@ import {
   ArrowRight,
   Phone,
   MessageCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { api, setToken } from '../api';
-import { AuthUser, Lang, Plan, UserRole, t } from '../types';
+import { AuthUser, BusinessType, Lang, Plan, PortalMode, UserRole, getVerticalCopy, t } from '../types';
 import { buildWhatsAppLink, captureCurrentPosition, formatMoney } from '../utils';
 
 interface PublicSalon {
   _id: string;
   slug: string;
+  businessType?: BusinessType;
   name: string;
   city: string;
   address?: string;
@@ -41,6 +45,8 @@ interface PublicSalon {
 interface Props {
   lang: Lang;
   setLang: (l: Lang) => void;
+  portalMode: PortalMode;
+  onSwitchRole: () => void;
   initialRole?: UserRole;
   initialSalonSlug?: string | null;
   isQrScan?: boolean;
@@ -52,6 +58,8 @@ interface Props {
 export const AuthView: React.FC<Props> = ({
   lang,
   setLang,
+  portalMode,
+  onSwitchRole,
   initialRole = 'customer',
   initialSalonSlug,
   isQrScan = false,
@@ -59,9 +67,20 @@ export const AuthView: React.FC<Props> = ({
   onAuthenticated,
   onOpenSalonUrl,
 }) => {
-  const [role, setRole] = useState<UserRole>(initialRole);
+  const isMedical = portalMode === 'medical';
+  const isSuperAdminPortal = portalMode === 'super_admin';
+  const copy = getVerticalCopy(isMedical ? 'medical' : 'salon');
+
+  const safeInitialRole: UserRole =
+    isSuperAdminPortal
+      ? initialRole
+      : initialRole === 'super_admin'
+      ? 'customer'
+      : initialRole;
+
+  const [role, setRole] = useState<UserRole>(safeInitialRole);
   const [mode, setMode] = useState<'login' | 'signup' | 'guest'>(
-    initialSalonSlug && isQrScan && initialRole === 'customer' ? 'signup' : 'login'
+    initialSalonSlug && isQrScan && safeInitialRole === 'customer' ? 'signup' : 'login'
   );
   const [salons, setSalons] = useState<PublicSalon[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -79,18 +98,18 @@ export const AuthView: React.FC<Props> = ({
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
 
-  // Customer signup / guest (ONLY on Salon URL / QR!)
+  // Customer / Patient signup or guest (ONLY on QR URL!)
   const [cName, setCName] = useState('');
   const [cPhone, setCPhone] = useState('');
   const [cEmail, setCEmail] = useState('');
   const [existingCustomerName, setExistingCustomerName] = useState('');
 
-  // Karigar PIN login
+  // Staff / Doctor PIN login
   const [kSalonId, setKSalonId] = useState('');
   const [kPhone, setKPhone] = useState('');
   const [kPin, setKPin] = useState('');
 
-  // Owner salon request
+  // Owner (Salon / Hospital-Medical) registration request
   const [salonName, setSalonName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
@@ -102,14 +121,18 @@ export const AuthView: React.FC<Props> = ({
   const [gpsBusy, setGpsBusy] = useState(false);
 
   useEffect(() => {
-    api<{ salons: PublicSalon[] }>('/api/salons')
+    const query = isSuperAdminPortal ? '' : `?type=${isMedical ? 'medical' : 'salon'}`;
+    api<{ salons: PublicSalon[] }>(`/api/salons${query}`)
       .then((d) => {
-        setSalons(d.salons || []);
+        const list = d.salons || [];
+        setSalons(list);
         if (initialSalonSlug) {
-          const found = d.salons.find((s) => s.slug === initialSalonSlug);
+          const found = list.find((s) => s.slug === initialSalonSlug);
           if (found) setKSalonId(found._id);
-        } else if (d.salons[0]) {
-          setKSalonId(d.salons[0]._id);
+        } else if (list[0]) {
+          setKSalonId(list[0]._id);
+        } else {
+          setKSalonId('');
         }
       })
       .catch(() => {});
@@ -119,13 +142,13 @@ export const AuthView: React.FC<Props> = ({
         if (d.plans[0]) setSelectedPlan(d.plans[0].code);
       })
       .catch(() => {});
-  }, [initialSalonSlug]);
+  }, [initialSalonSlug, isMedical, isSuperAdminPortal]);
 
   useEffect(() => {
     if (!initialSalonSlug || !isQrScan) setMode('login');
   }, [initialSalonSlug, isQrScan]);
 
-  // Smart check: on Salon QR URL, if customer phone already exists, prompt them to Login!
+  // Smart check: on QR URL, if mobile already exists, prompt to Login!
   useEffect(() => {
     if (!initialSalonSlug || cPhone.trim().length < 10) {
       setExistingCustomerName('');
@@ -184,7 +207,7 @@ export const AuthView: React.FC<Props> = ({
           }
         }
       } catch {
-        // GPS coordinates are still saved; owner can type address manually
+        // GPS coordinates are still saved; user can type address manually
       }
     } catch (err) {
       setError((err as Error).message);
@@ -232,13 +255,14 @@ export const AuthView: React.FC<Props> = ({
           return;
         }
         if (!gps) {
-          setError('Please capture your salon’s live GPS location before submitting the approval request.');
+          setError(`Please capture your ${copy.org.toLowerCase()}’s live GPS location before submitting the approval request.`);
           setLoading(false);
           return;
         }
         const res = await api<{ pending: boolean; message: string }>('/api/auth/register-owner', {
           method: 'POST',
           body: JSON.stringify({
+            businessType: isMedical ? 'medical' : 'salon',
             salonName,
             ownerName,
             email: ownerEmail.trim(),
@@ -263,7 +287,13 @@ export const AuthView: React.FC<Props> = ({
       } else {
         const res = await api<{ token: string; user: AuthUser }>('/api/auth/login', {
           method: 'POST',
-          body: JSON.stringify({ identifier, password, role, salonSlug: initialSalonSlug || undefined }),
+          body: JSON.stringify({
+            identifier,
+            password,
+            role,
+            salonSlug: initialSalonSlug || undefined,
+            businessType: isSuperAdminPortal ? undefined : isMedical ? 'medical' : 'salon',
+          }),
         });
         setToken(res.token);
         onAuthenticated(res.user);
@@ -275,55 +305,98 @@ export const AuthView: React.FC<Props> = ({
     }
   };
 
-  const roles: { id: UserRole; en: string; hi: string; icon: React.ReactNode }[] = [
-    { id: 'customer', en: 'Customer', hi: 'ग्राहक', icon: <User className="w-4 h-4" /> },
-    { id: 'karigar', en: 'Staff (Karigar)', hi: 'कारीगर', icon: <Wrench className="w-4 h-4" /> },
-    { id: 'owner', en: 'Salon Owner', hi: 'मालिक', icon: <Store className="w-4 h-4" /> },
-    { id: 'super_admin', en: 'Super Admin', hi: 'सुपर एडमिन', icon: <ShieldCheck className="w-4 h-4" /> },
-  ];
+  const roles: { id: UserRole; en: string; hi: string; icon: React.ReactNode }[] = isSuperAdminPortal
+    ? [
+        { id: 'customer', en: 'Customer', hi: 'ग्राहक', icon: <User className="w-4 h-4" /> },
+        { id: 'karigar', en: 'Staff', hi: 'स्टाफ', icon: <Wrench className="w-4 h-4" /> },
+        { id: 'owner', en: 'Owner', hi: 'मालिक', icon: <Store className="w-4 h-4" /> },
+        { id: 'super_admin', en: 'Super Admin', hi: 'सुपर एडमिन', icon: <ShieldCheck className="w-4 h-4" /> },
+      ]
+    : [
+        { id: 'customer', en: copy.customerRole, hi: copy.customerRoleHi, icon: <User className="w-4 h-4" /> },
+        {
+          id: 'karigar',
+          en: copy.staffRole,
+          hi: copy.staffRoleHi,
+          icon: isMedical ? <Stethoscope className="w-4 h-4" /> : <Wrench className="w-4 h-4" />,
+        },
+        {
+          id: 'owner',
+          en: copy.ownerRole,
+          hi: copy.ownerRoleHi,
+          icon: isMedical ? <Hospital className="w-4 h-4" /> : <Store className="w-4 h-4" />,
+        },
+      ];
+
+  const primaryBtnClass = isMedical
+    ? 'bg-teal-700 hover:bg-teal-600'
+    : 'bg-[#C2410C] hover:bg-[#EA580C]';
+
+  const brandIcon = isMedical ? (
+    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-700 to-teal-900 flex items-center justify-center text-white shadow-sm">
+      <Stethoscope className="w-5 h-5" />
+    </div>
+  ) : (
+    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#C2410C] to-[#9A3412] flex items-center justify-center text-white shadow-sm">
+      <Scissors className="w-5 h-5" />
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] flex flex-col">
-      <header className="max-w-6xl w-full mx-auto px-4 py-4 flex items-center justify-between">
+      <header className="max-w-6xl w-full mx-auto px-4 py-4 flex items-center justify-between gap-2">
         <button
           onClick={() => onOpenSalonUrl('')}
           className="flex items-center gap-2.5 cursor-pointer text-left"
         >
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#C2410C] to-[#9A3412] flex items-center justify-center text-white shadow-sm">
-            <Scissors className="w-5 h-5" />
-          </div>
+          {brandIcon}
           <div>
             <div className="font-extrabold text-lg leading-none text-stone-900">
-              {currentSalon ? currentSalon.name : 'Baari'}
+              {currentSalon ? currentSalon.name : isMedical ? 'Baari-Baari Medical' : 'Baari-Baari'}
             </div>
             <div className="text-[11px] text-stone-500">
               {currentSalon
-                ? `${currentSalon.city} • Live Salon Queue`
-                : t(lang, 'Live Salon Queue & Booking', 'लाइव सैलून क्यू और बुकिंग')}
+                ? `${currentSalon.city} • ${isMedical ? 'Live Hospital / Medical Queue' : 'Live Salon Queue'}`
+                : isMedical
+                ? t(lang, 'Live Hospital & Medical Queue', 'लाइव अस्पताल और मेडिकल टोकन लाइन')
+                : t(lang, 'Live Queue & Token Booking', 'लाइव क्यू और टोकन बुकिंग')}
             </div>
           </div>
         </button>
-        <button
-          onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-bold text-stone-800 hover:border-[#C2410C] cursor-pointer"
-        >
-          <Languages className="w-3.5 h-3.5 text-[#C2410C]" />
-          {lang === 'en' ? 'हिंदी' : 'English'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onSwitchRole}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-bold text-stone-700 hover:border-stone-500 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t(lang, 'Switch Role', 'रोल बदलें')}</span>
+          </button>
+          <button
+            onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-bold text-stone-800 hover:border-stone-400 cursor-pointer"
+          >
+            <Languages className={`w-3.5 h-3.5 ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`} />
+            {lang === 'en' ? 'हिंदी' : 'English'}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 pb-12 space-y-10">
         <div className="grid lg:grid-cols-12 gap-8 items-start">
-          {/* Left Hero / Salon Branded Card */}
+          {/* Left Hero / Branded Card */}
           <div className="lg:col-span-5 space-y-5">
             {currentSalon ? (
               <div className="card-hero rounded-3xl p-6 sm:p-8 space-y-4">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold uppercase">
-                  <QrCode className="w-3.5 h-3.5" /> {isQrScan ? 'QR Check-In' : 'Official Salon Login'}
+                  <QrCode className="w-3.5 h-3.5" /> {isQrScan ? 'QR Check-In' : `Official ${copy.orgShort} Login`}
                 </span>
                 <h1 className="text-3xl font-extrabold">{currentSalon.name}</h1>
                 <div className="text-sm text-stone-300 flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1"><MapPin className="w-4 h-4 text-orange-400" /> {currentSalon.address || currentSalon.city}</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className={`w-4 h-4 ${isMedical ? 'text-teal-400' : 'text-orange-400'}`} />
+                    {currentSalon.address || currentSalon.city}
+                  </span>
                 </div>
                 <div className="flex items-center gap-3 pt-1">
                   <div className="bg-white/10 rounded-xl px-5 py-3">
@@ -336,19 +409,31 @@ export const AuthView: React.FC<Props> = ({
               </div>
             ) : (
               <div className="card-hero rounded-3xl p-6 sm:p-8 space-y-4">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-orange-300 text-xs font-bold">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-xs font-bold ${
+                    isMedical ? 'text-teal-300' : 'text-orange-300'
+                  }`}
+                >
                   <QrCode className="w-3.5 h-3.5" />
-                  {t(lang, 'Smart Salon Queue & Booking Platform', 'स्मार्ट सैलून क्यू और बुकिंग प्लेटफ़ॉर्म')}
+                  {isMedical
+                    ? t(lang, 'Smart Hospital & Medical Queue Platform', 'स्मार्ट अस्पताल व मेडिकल क्यू प्लेटफ़ॉर्म')
+                    : t(lang, 'Smart Salon Queue & Booking Platform', 'स्मार्ट सैलून क्यू और बुकिंग प्लेटफ़ॉर्म')}
                 </span>
                 <h1 className="text-3xl font-extrabold leading-tight">
                   {t(lang, 'Zero waiting lines. Arrive right on your turn.', 'लाइन में इंतज़ार नहीं। अपनी बारी पर पहुँचें।')}
                 </h1>
                 <p className="text-sm text-stone-300 leading-relaxed">
-                  {t(
-                    lang,
-                    'Check live crowd & public salon ratings, track your queue with bilingual Hindi/English voice alarms, GPS distance check, and transparent booking.',
-                    'घर से भीड़ और सैलून रेटिंग देखें, हिंदी व अंग्रेज़ी वॉइस अलार्म के साथ अपनी बारी पर पहुँचें।'
-                  )}
+                  {isMedical
+                    ? t(
+                        lang,
+                        'Patients check hospital timings & ratings, get live token tracking with Hindi/English voice alerts, GPS distance check, and smooth cabin flow.',
+                        'मरीज़ अस्पताल व मेडिकल की रेटिंग देखें, हिंदी व अंग्रेज़ी वॉइस अलार्म के साथ अपनी बारी पर केबिन पहुँचें।'
+                      )
+                    : t(
+                        lang,
+                        'Check live crowd & public ratings, track your queue with bilingual Hindi/English voice alarms, GPS distance check, and transparent booking.',
+                        'घर से भीड़ और रेटिंग देखें, हिंदी व अंग्रेज़ी वॉइस अलार्म के साथ अपनी बारी पर पहुँचें।'
+                      )}
                 </p>
               </div>
             )}
@@ -357,20 +442,20 @@ export const AuthView: React.FC<Props> = ({
             {!currentSalon && plans.length > 0 && (
               <div className="card-warm rounded-2xl p-4 space-y-2.5">
                 <div className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                  {t(lang, 'For Salon Owners — Subscription Plans', 'सैलून मालिकों के लिए प्लान')}
+                  {isMedical
+                    ? t(lang, 'For Hospitals & Medicals — Subscription Plans', 'अस्पताल व मेडिकल के लिए प्लान')
+                    : t(lang, 'For Salon Owners — Subscription Plans', 'सैलून मालिकों के लिए प्लान')}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {plans.map((p) => (
                     <div key={p._id} className="p-2.5 rounded-xl bg-[#FAF7F2] border border-stone-200/70">
                       <div className="font-bold text-xs text-stone-900">{p.name}</div>
-                      <div className="text-sm font-extrabold text-[#C2410C]">
+                      <div className={`text-sm font-extrabold ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`}>
                         {p.priceMonthly === 0 ? 'Free Trial' : `${formatMoney(p.priceMonthly)}/mo`}
                       </div>
                       <div className="text-[10px] text-stone-500">
                         Up to {p.maxKarigars} staff
-                        {p.trialDays > 0 ? (
-                          <span className="font-bold text-stone-700"> • {p.trialDays} days</span>
-                        ) : null}
+                        {p.trialDays > 0 ? <span className="font-bold text-stone-700"> • {p.trialDays} days</span> : null}
                       </div>
                     </div>
                   ))}
@@ -382,7 +467,7 @@ export const AuthView: React.FC<Props> = ({
           {/* Right Auth Card */}
           <div className="lg:col-span-7">
             <div className="card-warm rounded-3xl p-5 sm:p-8 space-y-5 shadow-lg">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className={`grid gap-2 ${isSuperAdminPortal ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
                 {roles.map((r) => (
                   <button
                     key={r.id}
@@ -403,30 +488,40 @@ export const AuthView: React.FC<Props> = ({
                 ))}
               </div>
 
-              {/* Customer Tabs: ONLY actual QR Scan (?src=qr) shows Signup/Guest; Main site & Invite URL = LOGIN ONLY! */}
+              {/* Customer/Patient Tabs: ONLY actual QR Scan (?src=qr) shows Signup/Guest; Main site & Invite URL = LOGIN ONLY! */}
               {role === 'customer' && initialSalonSlug && isQrScan && (
                 <div className="flex bg-stone-100 p-1 rounded-xl text-xs font-bold">
                   <button type="button" onClick={() => { setMode('login'); setError(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'login' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>Login</button>
                   <button type="button" onClick={() => { setMode('signup'); setError(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'signup' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>Sign Up (QR)</button>
-                  <button type="button" onClick={() => { setMode('guest'); setError(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'guest' ? 'bg-[#C2410C] text-white shadow-sm' : 'text-stone-500'}`}>Quick Guest</button>
+                  <button type="button" onClick={() => { setMode('guest'); setError(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'guest' ? `${isMedical ? 'bg-teal-700' : 'bg-[#C2410C]'} text-white shadow-sm` : 'text-stone-500'}`}>Quick Guest</button>
                 </div>
               )}
 
               {role === 'customer' && !(initialSalonSlug && isQrScan) && (
                 <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900">
-                  <b>{t(lang, 'Customer Login Only:', 'ग्राहक के लिए केवल लॉगिन:')}</b>{' '}
-                  {t(
-                    lang,
-                    'New customers can register by scanning the salon’s QR code or calling/messaging the salon owner to create their account.',
-                    'नया अकाउंट सिर्फ सैलून के QR कोड को स्कैन करके या सैलून मालिक को कॉल/मैसेज करके बनवा सकते हैं।'
-                  )}
+                  <b>{isMedical ? t(lang, 'Patient Login Only:', 'मरीज़ के लिए केवल लॉगिन:') : t(lang, 'Customer Login Only:', 'ग्राहक के लिए केवल लॉगिन:')}</b>{' '}
+                  {isMedical
+                    ? t(
+                        lang,
+                        'New patients can register by scanning the hospital/medical QR code or calling/messaging the desk to create their account.',
+                        'नया अकाउंट सिर्फ अस्पताल/मेडिकल के QR कोड को स्कैन करके या कॉल/मैसेज करके बनवा सकते हैं।'
+                      )
+                    : t(
+                        lang,
+                        'New customers can register by scanning the salon’s QR code or calling/messaging the salon owner to create their account.',
+                        'नया अकाउंट सिर्फ सैलून के QR कोड को स्कैन करके या सैलून मालिक को कॉल/मैसेज करके बनवा सकते हैं।'
+                      )}
                 </div>
               )}
 
               {role === 'owner' && (
                 <div className="flex bg-stone-100 p-1 rounded-xl text-xs font-bold">
-                  <button type="button" onClick={() => { setMode('login'); setError(''); setPendingMsg(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'login' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>Owner Login</button>
-                  <button type="button" onClick={() => { setMode('signup'); setError(''); setPendingMsg(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'signup' ? 'bg-[#C2410C] text-white shadow-sm' : 'text-stone-500'}`}>Request Salon Registration</button>
+                  <button type="button" onClick={() => { setMode('login'); setError(''); setPendingMsg(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'login' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>
+                    {isMedical ? 'Medical Login' : 'Owner Login'}
+                  </button>
+                  <button type="button" onClick={() => { setMode('signup'); setError(''); setPendingMsg(''); }} className={`flex-1 py-2 rounded-lg cursor-pointer ${mode === 'signup' ? `${isMedical ? 'bg-teal-700' : 'bg-[#C2410C]'} text-white shadow-sm` : 'text-stone-500'}`}>
+                    {isMedical ? 'Register Hospital / Medical' : 'Request Salon Registration'}
+                  </button>
                 </div>
               )}
 
@@ -461,7 +556,7 @@ export const AuthView: React.FC<Props> = ({
                     </div>
                     {existingCustomerName && (
                       <div className="text-[11px] bg-sky-50 border border-sky-200 text-sky-900 rounded-xl px-3 py-2">
-                        Account already exists for <b>{existingCustomerName}</b> — enter your password to join this salon, or switch to Login!
+                        Account already exists for <b>{existingCustomerName}</b> — enter your password to join, or switch to Login!
                       </div>
                     )}
                     <div className="relative">
@@ -474,7 +569,7 @@ export const AuthView: React.FC<Props> = ({
                 {role === 'karigar' && (
                   <>
                     <select required value={kSalonId} onChange={(e) => setKSalonId(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm">
-                      <option value="">Select Your Salon</option>
+                      <option value="">{isMedical ? 'Select Hospital / Medical' : 'Select Your Salon'}</option>
                       {salons.map((s) => <option key={s._id} value={s._id}>{s.name} ({s.city})</option>)}
                     </select>
                     <div className="grid sm:grid-cols-2 gap-3">
@@ -490,13 +585,13 @@ export const AuthView: React.FC<Props> = ({
                       Submit a request — Super Admin will call or send your payment link/QR, then email you once approved!
                     </p>
                     <div className="grid sm:grid-cols-2 gap-3">
-                      <input required value={salonName} onChange={(e) => setSalonName(e.target.value)} placeholder="Salon Name *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-                      <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Owner Full Name *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required value={salonName} onChange={(e) => setSalonName(e.target.value)} placeholder={isMedical ? 'Hospital / Medical Name *' : 'Salon Name *'} className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                      <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder={isMedical ? 'Admin / Owner Full Name *' : 'Owner Full Name *'} className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                       <input required type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="Owner Email (mandatory) *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                       <input required type="tel" pattern="[0-9]{10,}" title="Enter valid 10-digit phone number" value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="Phone Number (10 digits) *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                       <input required value={ownerCity} onChange={(e) => setOwnerCity(e.target.value)} placeholder="City / Town *" className="px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                       <div className="flex gap-1.5">
-                        <input required value={ownerAddress} onChange={(e) => setOwnerAddress(e.target.value)} placeholder="Shop Address (manual or GPS) *" className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                        <input required value={ownerAddress} onChange={(e) => setOwnerAddress(e.target.value)} placeholder={isMedical ? 'Address (manual or GPS) *' : 'Shop Address (manual or GPS) *'} className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                         <button
                           type="button"
                           onClick={handleCaptureGps}
@@ -504,7 +599,7 @@ export const AuthView: React.FC<Props> = ({
                           title="Use current GPS location to auto-fill address"
                           className="shrink-0 px-2.5 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
-                          {gpsBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5 text-orange-400" />}
+                          {gpsBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className={`w-3.5 h-3.5 ${isMedical ? 'text-teal-400' : 'text-orange-400'}`} />}
                           <span className="hidden sm:inline">Use GPS</span>
                         </button>
                       </div>
@@ -533,11 +628,11 @@ export const AuthView: React.FC<Props> = ({
                           : 'bg-amber-50 border-amber-400 text-amber-950 hover:bg-amber-100'
                       }`}
                     >
-                      {gpsBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className={`w-4 h-4 ${gps ? 'text-emerald-600' : 'text-[#C2410C]'}`} />}
+                      {gpsBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <MapPin className={`w-4 h-4 ${gps ? 'text-emerald-600' : isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`} />}
                       {gpsBusy
                         ? 'Capturing Live GPS & Auto-filling Address...'
                         : gps
-                        ? `Live Salon GPS Captured (${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}) ✓`
+                        ? `Live ${copy.orgShort} GPS Captured (${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}) ✓`
                         : 'Use Current Location (Mandatory GPS Capture) *'}
                     </button>
                   </>
@@ -553,12 +648,12 @@ export const AuthView: React.FC<Props> = ({
                   </>
                 )}
 
-                <button disabled={loading} type="submit" className="w-full py-3 rounded-xl bg-[#C2410C] hover:bg-[#EA580C] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-md">
+                <button disabled={loading} type="submit" className={`w-full py-3 rounded-xl disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-md ${primaryBtnClass}`}>
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                   {role === 'owner' && mode === 'signup'
                     ? 'Submit Approval Request'
                     : role === 'customer' && mode === 'signup'
-                    ? `Sign Up & Join ${currentSalon?.name || 'Salon'}`
+                    ? `Sign Up & Join ${currentSalon?.name || copy.orgShort}`
                     : role === 'customer' && mode === 'guest'
                     ? 'Continue to Live Queue'
                     : 'Sign In'}
@@ -568,40 +663,67 @@ export const AuthView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* PUBLIC SALON DISCOVERY DIRECTORY WITH PUBLIC AVERAGE SALON RATINGS */}
+        {/* PUBLIC DISCOVERY DIRECTORY WITH PUBLIC AVERAGE RATINGS (STRICTLY SEPARATED BY VERTICAL!) */}
         {!currentSalon && (
           <section className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div>
                 <h2 className="text-xl sm:text-2xl font-extrabold text-stone-900">
-                  {t(lang, 'Explore Top-Rated Salons', 'लोकप्रिय सैलून और उनकी रेटिंग')}
+                  {isMedical
+                    ? t(lang, 'Explore Top-Rated Hospitals & Medicals', 'लोकप्रिय अस्पताल और मेडिकल')
+                    : isSuperAdminPortal
+                    ? t(lang, 'Explore Listed Salons & Medicals', 'सभी रजिस्टर्ड सैलून और मेडिकल')
+                    : t(lang, 'Explore Top-Rated Salons', 'लोकप्रिय सैलून और उनकी रेटिंग')}
                 </h2>
                 <p className="text-xs text-stone-500">
-                  {t(lang, 'Click any salon to open its dedicated page, live queue & customer signup.', 'किसी भी सैलून पर क्लिक करके लाइव लाइन और साइनअप खोलें।')}
+                  {isMedical
+                    ? t(lang, 'Call or message a hospital/medical to get your patient login or open its dedicated page.', 'अस्पताल/मेडिकल पर कॉल या मैसेज करके अपना मरीज़ लॉगिन प्राप्त करें।')
+                    : t(lang, 'Click any listing to open its dedicated page & login.', 'किसी भी लिस्टिंग पर क्लिक करके लॉगिन खोलें।')}
                 </p>
               </div>
               <div className="relative w-full sm:w-64">
                 <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
-                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search salon or city..." className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-white text-xs" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={isMedical ? 'Search hospital, medical or city...' : 'Search salon or city...'}
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-white text-xs"
+                />
               </div>
             </div>
 
             {filteredSalons.length === 0 ? (
               <div className="card-warm rounded-2xl p-10 text-center text-xs text-stone-400">
-                No approved salons listed yet.
+                {isMedical ? 'No approved hospitals or medicals listed yet.' : 'No approved salons listed yet.'}
               </div>
             ) : (
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredSalons.map((s) => (
                   <div
                     key={s._id}
-                    className="card-warm rounded-2xl p-5 text-left hover:border-[#C2410C]/40 transition space-y-3 flex flex-col justify-between"
+                    className={`card-warm rounded-2xl p-5 text-left transition space-y-3 flex flex-col justify-between ${
+                      isMedical ? 'hover:border-teal-400/60' : 'hover:border-[#C2410C]/40'
+                    }`}
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-extrabold text-base text-stone-900">{s.name}</div>
-                          <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5"><MapPin className="w-3 h-3 text-[#C2410C]" /> {s.address ? `${s.address}, ` : ''}{s.city || 'India'}</div>
+                          <div className="font-extrabold text-base text-stone-900">
+                            {s.name}{' '}
+                            {isSuperAdminPortal && (
+                              <span
+                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ml-1 ${
+                                  s.businessType === 'medical' ? 'bg-teal-100 text-teal-800' : 'bg-orange-100 text-[#C2410C]'
+                                }`}
+                              >
+                                {s.businessType === 'medical' ? 'Medical' : 'Salon'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5">
+                            <MapPin className={`w-3 h-3 ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`} />
+                            {s.address ? `${s.address}, ` : ''}{s.city || 'India'}
+                          </div>
                           {s.openTime && s.closeTime && (
                             <div className="text-[11px] text-stone-400 mt-0.5">Hours: {s.openTime} – {s.closeTime}</div>
                           )}
@@ -612,7 +734,7 @@ export const AuthView: React.FC<Props> = ({
                       </div>
                       <div className="inline-flex items-center gap-1 font-bold text-amber-600 text-sm bg-amber-50 px-2.5 py-1 rounded-lg">
                         <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                        {s.salonRatingAvg ? `${s.salonRatingAvg} / 5 (${s.salonRatingCount})` : 'New Salon'}
+                        {s.salonRatingAvg ? `${s.salonRatingAvg} / 5 (${s.salonRatingCount})` : `New ${isMedical ? 'Medical' : 'Salon'}`}
                       </div>
                     </div>
 
@@ -629,7 +751,7 @@ export const AuthView: React.FC<Props> = ({
                       )}
                       <button
                         onClick={() => onOpenSalonUrl(s.slug)}
-                        className="ml-auto text-[#C2410C] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                        className={`ml-auto font-bold inline-flex items-center gap-0.5 cursor-pointer ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`}
                       >
                         Login <ArrowRight className="w-3 h-3" />
                       </button>

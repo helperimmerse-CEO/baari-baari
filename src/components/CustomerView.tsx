@@ -44,6 +44,7 @@ interface SalonDetail {
   salon: {
     _id: string;
     slug: string;
+    businessType?: 'salon' | 'medical';
     name: string;
     city: string;
     address: string;
@@ -77,7 +78,7 @@ interface MyTicket {
   salonRating?: number | null;
   ratingPrompted?: boolean;
   location?: { distanceKm?: number | null; permissionState?: string };
-  salonId: { _id: string; name: string; slug: string; settings?: { distanceThresholdKm: number } };
+  salonId: { _id: string; name: string; slug: string; businessType?: 'salon' | 'medical'; settings?: { distanceThresholdKm: number } };
   karigarId?: { _id: string; name: string } | null;
   serviceSnapshots: { name: string }[];
   live: { position: number; peopleAhead: number; waitMin: number; isNextUp: boolean; nowServingToken?: number | null };
@@ -102,10 +103,11 @@ const makeMember = (index: number, defaultName = '', category: BookingMember['ca
 export const CustomerView: React.FC<{
   user: AuthUser;
   lang: Lang;
+  businessType?: 'salon' | 'medical';
   initialSalonSlug?: string | null;
   reloadSignal: number;
   showToast: (m: string, tone?: 'ok' | 'err' | 'warn') => void;
-}> = ({ user, lang, initialSalonSlug, reloadSignal, showToast }) => {
+}> = ({ user, lang, businessType = 'salon', initialSalonSlug, reloadSignal, showToast }) => {
   const [allowedSalons, setAllowedSalons] = useState<PublicSalonItem[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string>(initialSalonSlug || '');
   const [detail, setDetail] = useState<SalonDetail | null>(null);
@@ -199,6 +201,13 @@ export const CustomerView: React.FC<{
     (tk) => tk.status === 'completed' && tk.rating && !tk.salonRating && !dismissedIds.includes(`salon_${tk._id}`)
   );
 
+  const resolvedType: 'salon' | 'medical' =
+    detail?.salon.businessType === 'medical' || businessType === 'medical' ? 'medical' : 'salon';
+  const isMed = resolvedType === 'medical';
+  const spotWord = isMed ? 'cabin' : 'chair';
+  const orgWord = isMed ? 'Hospital / Medical' : 'Salon';
+  const staffWord = isMed ? 'Doctor / Staff' : 'Staff';
+
   // Bilingual Hindi → English Voice + Mobile Push Notification (repeats every 30s!)
   // Counts & announces ALL simultaneous tokens together when multiple employees are free!
   const alertTokenId = primaryAlertToken?._id || '';
@@ -219,7 +228,7 @@ export const CustomerView: React.FC<{
     const notifKey = `${alertStage}_${alertTokenNumsKey}_${alertAhead}_${alertNowServing ?? 'none'}`;
     if (lastNotifKeyRef.current !== notifKey) {
       lastNotifKeyRef.current = notifKey;
-      const servingTxt = alertNowServing ? `Now cutting #${alertNowServing}` : 'Chair free';
+      const servingTxt = alertNowServing ? (isMed ? `Now serving #${alertNowServing}` : `Now cutting #${alertNowServing}`) : `${isMed ? 'Cabin' : 'Chair'} free`;
       const title = isMulti
         ? alertStage === 'now'
           ? `🚨 ${nums.length} Tokens Ready Now: #${nums.join(', #')}`
@@ -229,7 +238,7 @@ export const CustomerView: React.FC<{
         : alertStage === 'next'
         ? `🔔 Token #${alertTokenNumber} (${alertTokenName}) — NEXT UP!`
         : `⏳ Token #${alertTokenNumber} (${alertTokenName}) — ${alertAhead} ahead`;
-      const body = isMulti ? 'Multiple staff are free — please proceed to your chairs!' : `${servingTxt} • Est. wait ~${alertWaitMin} min`;
+      const body = isMulti ? `Multiple staff are free — please proceed to your ${spotWord}s!` : `${servingTxt} • Est. wait ~${alertWaitMin} min`;
       triggerNotification(title, body);
     }
 
@@ -247,6 +256,7 @@ export const CustomerView: React.FC<{
         nowServingToken: alertNowServing,
         peopleAhead: alertAhead,
         waitMin: alertWaitMin,
+        businessType: resolvedType,
       });
     };
 
@@ -398,15 +408,15 @@ export const CustomerView: React.FC<{
           {initialSalonSlug && detail ? (
             <div className="font-extrabold text-lg text-stone-900">{detail.salon.name}</div>
           ) : (
-            <select
-              value={selectedSlug}
-              onChange={(e) => {
-                setSelectedSlug(e.target.value);
-                setMembers([makeMember(1, user.name, 'Man')]);
-              }}
-              className="font-extrabold text-lg text-stone-900 bg-transparent border-b border-dashed border-stone-300 cursor-pointer"
-            >
-              {allowedSalons.length === 0 && <option value="">Scan a salon QR code to join</option>}
+              <select
+                value={selectedSlug}
+                onChange={(e) => {
+                  setSelectedSlug(e.target.value);
+                  setMembers([makeMember(1, user.name, 'Man')]);
+                }}
+                className="font-extrabold text-lg text-stone-900 bg-transparent border-b border-dashed border-stone-300 cursor-pointer"
+              >
+                {allowedSalons.length === 0 && <option value="">{isMed ? 'Scan a hospital/medical QR code to join' : 'Scan a salon QR code to join'}</option>}
               {allowedSalons.map((s) => (
                 <option key={s._id} value={s.slug}>
                   {s.name} ({s.city})
@@ -486,6 +496,7 @@ export const CustomerView: React.FC<{
                           nowServingToken: alertNowServing,
                           peopleAhead: alertAhead,
                           waitMin: alertWaitMin,
+                          businessType: resolvedType,
                         });
                       }}
                       className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 font-bold cursor-pointer"
@@ -627,8 +638,8 @@ export const CustomerView: React.FC<{
           {detail.salon.shopStatus !== 'open' && (
             <div className="rounded-2xl bg-rose-50 border-2 border-rose-300 p-4 text-xs font-bold text-rose-900">
               {detail.salon.shopStatus === 'break'
-                ? '⏸ Salon is currently on break. Booking will be enabled once the salon reopens.'
-                : '🔒 Salon is currently closed. You can book a token only when the salon is Open.'}
+                ? `⏸ ${orgWord} is currently on break. Booking will be enabled once it reopens.`
+                : `🔒 ${orgWord} is currently closed. You can book a token only when status is Open.`}
             </div>
           )}
           <div className="flex items-center justify-between">
@@ -718,7 +729,7 @@ export const CustomerView: React.FC<{
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-stone-500">Staff:</span>
+            <div className="text-xs font-bold uppercase tracking-wider text-stone-500">{staffWord}:</div>
                   <button
                     type="button"
                     onClick={() => updateMember(m.id, { karigarId: '' })}
@@ -783,8 +794,8 @@ export const CustomerView: React.FC<{
               >
                 {detail.salon.shopStatus !== 'open'
                   ? detail.salon.shopStatus === 'break'
-                    ? 'Salon On Break'
-                    : 'Salon Closed'
+                    ? `${isMed ? 'Medical' : 'Salon'} On Break`
+                    : `${isMed ? 'Medical' : 'Salon'} Closed`
                   : `Book ${members.length} Token${members.length > 1 ? 's' : ''}`}
               </button>
             </div>
@@ -797,9 +808,9 @@ export const CustomerView: React.FC<{
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full space-y-4 text-center shadow-2xl">
             <div className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Step 1 of 2 • Private</div>
-            <h3 className="font-extrabold text-lg">Rate {pendingEmpRating.karigarId?.name || 'Your Stylist'}</h3>
+            <h3 className="font-extrabold text-lg">Rate {pendingEmpRating.karigarId?.name || (isMed ? 'Your Doctor' : 'Your Stylist')}</h3>
             <p className="text-xs text-stone-500">
-              Token #{pendingEmpRating.tokenNumber} ({pendingEmpRating.customerName}) — only the salon owner sees this.
+              Token #{pendingEmpRating.tokenNumber} ({pendingEmpRating.customerName}) — only the {orgWord.toLowerCase()} admin sees this.
             </p>
             <div className="flex justify-center gap-2">
               {[1, 2, 3, 4, 5].map((st) => (

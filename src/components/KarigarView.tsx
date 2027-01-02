@@ -6,7 +6,7 @@ import { formatMoney, getTodayStr } from '../utils';
 
 interface KarigarDash {
   karigar: { _id: string; name: string; specialty: string; status: string; checkedInToday: boolean; leaveBalance: number; usedLeaves: number; commissionPercent: number; avatarColor: string };
-  salon: { _id: string; name: string; shopStatus: string; features: FeatureFlags };
+  salon: { _id: string; name: string; businessType?: 'salon' | 'medical'; shopStatus: string; features: FeatureFlags };
   queue: { _id: string; tokenNumber: number; customerName: string; serviceSnapshots: { name: string; price: number }[]; totalPrice: number; estimatedDurationMin: number; status: string; confirmedComing?: boolean }[];
   completedToday: { _id: string; tokenNumber: number; customerName: string; serviceSnapshots: { name: string; price: number }[]; totalPrice: number }[];
   summary: { completedCount: number; earnedForSalonToday: number; myCommissionToday: number | null };
@@ -90,6 +90,13 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
   const nextUp = waiting[0];
   const latestAlarm = data.notifications.find((n) => n.type === 'alarm' && Date.now() - new Date(n.createdAt).getTime() < 15 * 60 * 1000);
 
+  const isMed = data.salon.businessType === 'medical';
+  const spotLabel = isMed ? 'CABIN' : 'CHAIR';
+  const actionLabel = isMed ? 'CONSULTATION' : 'SERVICE';
+  const customerWord = isMed ? 'PATIENT' : 'CUSTOMER';
+  const earnedLabel = isMed ? 'Earned for Hospital' : 'Earned for Salon';
+  const holidayTitle = isMed ? 'Hospital / Medical Holiday Calendar' : 'Salon Holiday Calendar';
+
   return (
     <div className="max-w-2xl mx-auto px-3 sm:px-6 py-5 space-y-4">
       {/* Header */}
@@ -135,8 +142,8 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
 
       {/* Earnings Given to Salon */}
       <div className={`grid ${data.summary.myCommissionToday !== null ? 'grid-cols-3' : 'grid-cols-2'} gap-2.5`}>
-        <div className="card-warm rounded-2xl p-3.5 text-center"><div className="text-[11px] text-stone-500">Services Done</div><div className="text-2xl font-extrabold">{data.summary.completedCount}</div></div>
-        <div className="card-warm rounded-2xl p-3.5 text-center bg-orange-50/70 border-orange-200"><div className="text-[11px] text-[#C2410C] font-semibold">Earned for Salon</div><div className="text-xl font-extrabold text-[#C2410C]">{formatMoney(data.summary.earnedForSalonToday)}</div></div>
+        <div className="card-warm rounded-2xl p-3.5 text-center"><div className="text-[11px] text-stone-500">{isMed ? 'Consultations Done' : 'Services Done'}</div><div className="text-2xl font-extrabold">{data.summary.completedCount}</div></div>
+        <div className={`card-warm rounded-2xl p-3.5 text-center ${isMed ? 'bg-teal-50/70 border-teal-200' : 'bg-orange-50/70 border-orange-200'}`}><div className={`text-[11px] font-semibold ${isMed ? 'text-teal-700' : 'text-[#C2410C]'}`}>{earnedLabel}</div><div className={`text-xl font-extrabold ${isMed ? 'text-teal-700' : 'text-[#C2410C]'}`}>{formatMoney(data.summary.earnedForSalonToday)}</div></div>
         {data.summary.myCommissionToday !== null && (
           <div className="card-warm rounded-2xl p-3.5 text-center bg-emerald-50/70 border-emerald-200"><div className="text-[11px] text-emerald-700 font-semibold">My Commission</div><div className="text-xl font-extrabold text-emerald-800">{formatMoney(data.summary.myCommissionToday)}</div></div>
         )}
@@ -152,23 +159,23 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
           {inChair ? (
             <div className="card-hero rounded-3xl p-5 space-y-4">
               <div>
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300"><Sparkles className="w-3 h-3" /> IN CHAIR NOW</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300"><Sparkles className="w-3 h-3" /> IN {spotLabel} NOW</span>
                 <div className="text-3xl font-extrabold mt-1">#{inChair.tokenNumber} {inChair.customerName}</div>
                 <div className="text-xs text-stone-300 mt-1">{inChair.serviceSnapshots.map((s) => s.name).join(' • ')} — {formatMoney(inChair.totalPrice)}</div>
               </div>
               <button onClick={() => ticketAction(inChair._id, 'finish')} className="w-full py-5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-extrabold text-lg flex items-center justify-center gap-2 cursor-pointer">
-                <CheckCircle2 className="w-6 h-6" /> FINISH SERVICE
+                <CheckCircle2 className="w-6 h-6" /> FINISH {actionLabel}
               </button>
             </div>
           ) : nextUp ? (
             <div className="card-warm rounded-3xl p-5 border-2 border-[#C2410C]/40 space-y-4">
               <div>
-                <span className="text-[11px] font-bold text-[#C2410C]">NEXT CUSTOMER</span>
+                <span className={`text-[11px] font-bold ${isMed ? 'text-teal-700' : 'text-[#C2410C]'}`}>NEXT {customerWord}</span>
                 <div className="text-3xl font-extrabold mt-1">#{nextUp.tokenNumber} {nextUp.customerName}</div>
                 <div className="text-xs text-stone-600 mt-1">{nextUp.serviceSnapshots.map((s) => s.name).join(' • ')} — {formatMoney(nextUp.totalPrice)}</div>
               </div>
-              <button onClick={() => ticketAction(nextUp._id, 'start')} className="w-full py-5 rounded-2xl bg-[#C2410C] hover:bg-[#EA580C] text-white font-extrabold text-lg flex items-center justify-center gap-2 cursor-pointer">
-                <Play className="w-6 h-6 fill-white" /> START SERVICE
+              <button onClick={() => ticketAction(nextUp._id, 'start')} className={`w-full py-5 rounded-2xl text-white font-extrabold text-lg flex items-center justify-center gap-2 cursor-pointer ${isMed ? 'bg-teal-700 hover:bg-teal-600' : 'bg-[#C2410C] hover:bg-[#EA580C]'}`}>
+                <Play className="w-6 h-6 fill-white" /> START {actionLabel}
               </button>
             </div>
           ) : (
@@ -214,7 +221,7 @@ export const KarigarView: React.FC<{ lang: Lang; reloadSignal: number; showToast
             <button type="submit" className="w-full py-2.5 rounded-xl bg-stone-900 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"><Send className="w-3.5 h-3.5" /> Submit Request</button>
           </form>
           <div className="card-warm rounded-2xl p-4 space-y-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-stone-500">Salon Holiday Calendar</div>
+            <div className="text-xs font-bold uppercase tracking-wider text-stone-500">{holidayTitle}</div>
             {data.holidays.length === 0 ? <div className="text-xs text-stone-400">No holidays set yet.</div> : data.holidays.map((h) => (
               <div key={h._id} className="p-2.5 rounded-xl bg-amber-50 border border-amber-100 flex justify-between text-xs"><b>{h.name}</b><span>{h.date}</span></div>
             ))}

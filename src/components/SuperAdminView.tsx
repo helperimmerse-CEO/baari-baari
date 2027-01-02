@@ -22,11 +22,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
-import { FEATURE_LIST, FeatureFlags, Lang, Plan, t } from '../types';
+import { BusinessType, FEATURE_LIST, FeatureFlags, Lang, Plan, t } from '../types';
 import { buildWhatsAppLink, copyText, formatMoney } from '../utils';
 
 interface AdminSalon {
   _id: string;
+  businessType?: BusinessType;
   name: string;
   slug: string;
   ownerName: string;
@@ -48,7 +49,7 @@ interface AdminSalon {
 }
 
 interface Overview {
-  kpis: { totalSalons: number; activeSalons: number; pendingRequests: number; totalMrr: number; totalBookings: number; dueCount: number };
+  kpis: { totalSalons: number; salonCount?: number; medicalCount?: number; activeSalons: number; pendingRequests: number; totalMrr: number; totalBookings: number; dueCount: number };
   plans: Plan[];
   salons: AdminSalon[];
   pendingRequests: AdminSalon[];
@@ -63,6 +64,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
 }) => {
   const [data, setData] = useState<Overview | null>(null);
   const [tab, setTab] = useState<'salons' | 'requests' | 'plans' | 'emails'>('salons');
+  const [typeFilter, setTypeFilter] = useState<'all' | BusinessType>('all');
   const [expandedSalonId, setExpandedSalonId] = useState<string | null>(null);
   const [showNewPlan, setShowNewPlan] = useState(false);
   const [showAddSalon, setShowAddSalon] = useState(false);
@@ -70,6 +72,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
   const [paidChecks, setPaidChecks] = useState<Record<string, boolean>>({});
   const [emailPrompt, setEmailPrompt] = useState<{ to: string; subject: string; body: string; mailtoUrl: string; phone?: string; status: string } | null>(null);
   const [editSalonForm, setEditSalonForm] = useState({
+    businessType: 'salon' as BusinessType,
     name: '',
     ownerName: '',
     ownerEmail: '',
@@ -80,6 +83,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
   });
   const [newPlan, setNewPlan] = useState({ code: '', name: '', description: '', priceMonthly: 299, maxKarigars: 6, trialDays: 14 });
   const [newSalon, setNewSalon] = useState({
+    businessType: 'salon' as BusinessType,
     salonName: '',
     ownerName: '',
     ownerEmail: '',
@@ -137,6 +141,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
   const openEditSalon = (s: AdminSalon) => {
     setEditingSalon(s);
     setEditSalonForm({
+      businessType: s.businessType === 'medical' ? 'medical' : 'salon',
       name: s.name || '',
       ownerName: s.ownerName || '',
       ownerEmail: s.ownerEmail || '',
@@ -251,9 +256,9 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
           status: res.emailStatus || 'logged',
         });
       }
-      setNewSalon({ salonName: '', ownerName: '', ownerEmail: '', phone: '', password: '', city: '', address: '', planId: '', customPriceMonthly: '' });
+      setNewSalon({ businessType: 'salon', salonName: '', ownerName: '', ownerEmail: '', phone: '', password: '', city: '', address: '', planId: '', customPriceMonthly: '' });
       setShowAddSalon(false);
-      showToast(t(lang, 'Salon onboarded & auto-approved!', 'नया सैलून जुड़ गया और तुरंत अप्रूव हो गया!'), 'ok');
+      showToast(t(lang, `${newSalon.businessType === 'medical' ? 'Hospital / Medical' : 'Salon'} onboarded & auto-approved!`, 'नया अकाउंट जुड़ गया और तुरंत अप्रूव हो गया!'), 'ok');
       load();
     } catch (err) {
       showToast((err as Error).message, 'err');
@@ -277,6 +282,10 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
     return <div className="max-w-7xl mx-auto p-10 text-center text-sm text-stone-500">Loading Super Admin console...</div>;
   }
 
+  const filteredSalons = data.salons.filter((s) =>
+    typeFilter === 'all' ? true : (s.businessType === 'medical' ? 'medical' : 'salon') === typeFilter
+  );
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5">
       <div className="card-hero rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -286,16 +295,23 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
             <span>{t(lang, 'Super Admin Console', 'सुपर एडमिन कंसोल')}</span>
           </div>
           <h1 className="text-2xl font-extrabold mt-1">
-            {t(lang, 'Plans, Feature Access Control & Salons', 'प्लान, एक्सेस कंट्रोल और सैलून')}
+            {t(lang, 'Salons, Medicals, Plans & Access Control', 'सैलून, मेडिकल, प्लान और एक्सेस कंट्रोल')}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => { setTab('salons'); setShowAddSalon(true); }}
-            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-sm"
+            onClick={() => { setTab('salons'); setNewSalon((p) => ({ ...p, businessType: 'salon' })); setShowAddSalon(true); }}
+            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-sm"
           >
             <Plus className="w-4 h-4" />
-            {t(lang, 'Add Salon', 'नया सैलून जोड़ें')}
+            {t(lang, 'Add Salon', 'नया सैलून')}
+          </button>
+          <button
+            onClick={() => { setTab('salons'); setNewSalon((p) => ({ ...p, businessType: 'medical' })); setShowAddSalon(true); }}
+            className="px-3.5 py-2 rounded-xl bg-teal-400 hover:bg-teal-300 text-stone-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            {t(lang, 'Add Medical', 'नया मेडिकल')}
           </button>
           <div className="flex flex-wrap bg-white/10 p-1 rounded-xl text-xs font-bold gap-1">
           <button
@@ -309,7 +325,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
             onClick={() => setTab('salons')}
             className={`px-3 py-2 rounded-lg cursor-pointer flex items-center gap-1.5 ${tab === 'salons' ? 'bg-[#C2410C] text-white' : 'text-stone-200'}`}
           >
-            <Store className="w-3.5 h-3.5" /> {t(lang, 'Salons', 'सैलून')} ({data.salons.length})
+            <Store className="w-3.5 h-3.5" /> {t(lang, 'Listings', 'सैलून / मेडिकल')} ({data.salons.length})
           </button>
           <button
             onClick={() => setTab('plans')}
@@ -382,15 +398,21 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
       {tab === 'requests' && (
         <div className="card-warm rounded-2xl p-5 space-y-3">
           <h2 className="font-extrabold text-base text-stone-900">
-            Pending Salon Registration Requests ({data.pendingRequests.length})
+            Pending Registration Requests — Salons &amp; Medicals ({data.pendingRequests.length})
           </h2>
           {data.pendingRequests.length === 0 ? (
-            <div className="py-10 text-center text-xs text-stone-400">No pending salon requests right now.</div>
+            <div className="py-10 text-center text-xs text-stone-400">No pending requests right now.</div>
           ) : (
             data.pendingRequests.map((s) => (
               <div key={s._id} className="p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="space-y-1">
-                  <div className="font-extrabold text-base text-stone-900">{s.name} <span className="text-xs font-bold text-[#C2410C]">({s.planId?.name} • ₹{s.effectivePriceMonthly}/mo)</span></div>
+                  <div className="font-extrabold text-base text-stone-900 flex flex-wrap items-center gap-1.5">
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${s.businessType === 'medical' ? 'bg-teal-100 text-teal-800' : 'bg-orange-100 text-[#C2410C]'}`}>
+                      {s.businessType === 'medical' ? 'Medical' : 'Salon'}
+                    </span>
+                    <span>{s.name}</span>
+                    <span className="text-xs font-bold text-[#C2410C]">({s.planId?.name} • ₹{s.effectivePriceMonthly}/mo)</span>
+                  </div>
                   <div className="text-xs text-stone-700">Owner: <b>{s.ownerName}</b> • {s.ownerEmail} • {s.phone} • {s.city}</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -405,7 +427,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
                     </label>
                   )}
                   <a href={`tel:${s.phone}`} className="px-3 py-2 rounded-xl bg-white border border-stone-300 text-xs font-bold flex items-center gap-1"><Phone className="w-3.5 h-3.5" /> Call</a>
-                  <a href={buildWhatsAppLink(s.phone, `Namaste ${s.ownerName}, your Baari salon request for "${s.name}" is received! Plan: ${s.planId?.name} (Rs.${s.effectivePriceMonthly}/mo). Please complete payment so we can approve your account.`)} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5" /> Send Payment Link</a>
+                  <a href={buildWhatsAppLink(s.phone, `Namaste ${s.ownerName}, your Baari-Baari ${s.businessType === 'medical' ? 'Hospital/Medical' : 'Salon'} request for "${s.name}" is received! Plan: ${s.planId?.name} (Rs.${s.effectivePriceMonthly}/mo). Please complete payment so we can approve your account.`)} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5" /> Send Payment Link</a>
                   <button onClick={() => handleApproveRequest(s)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"><CheckCircle2 className="w-4 h-4" /> Approve &amp; Email</button>
                   <button onClick={() => handleRejectRequest(s)} className="px-3 py-2 rounded-xl bg-rose-100 text-rose-800 text-xs font-bold flex items-center gap-1 cursor-pointer"><XCircle className="w-4 h-4" /> Reject</button>
                 </div>
@@ -552,25 +574,42 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
       {tab === 'salons' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-extrabold text-base text-stone-900">
-              {t(lang, 'Registered Salons & Access Control', 'रजिस्टर्ड सैलून और एक्सेस कंट्रोल')}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-extrabold text-base text-stone-900">
+                {t(lang, 'Registered Salons & Medicals', 'रजिस्टर्ड सैलून और मेडिकल')}
+              </h2>
+              <div className="flex bg-stone-200/70 p-0.5 rounded-xl text-[11px] font-bold">
+                <button onClick={() => setTypeFilter('all')} className={`px-2.5 py-1 rounded-lg cursor-pointer ${typeFilter === 'all' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'}`}>All ({data.salons.length})</button>
+                <button onClick={() => setTypeFilter('salon')} className={`px-2.5 py-1 rounded-lg cursor-pointer ${typeFilter === 'salon' ? 'bg-[#C2410C] text-white shadow-sm' : 'text-stone-600'}`}>Salons ({data.kpis.salonCount ?? data.salons.filter((s) => s.businessType !== 'medical').length})</button>
+                <button onClick={() => setTypeFilter('medical')} className={`px-2.5 py-1 rounded-lg cursor-pointer ${typeFilter === 'medical' ? 'bg-teal-700 text-white shadow-sm' : 'text-stone-600'}`}>Medical ({data.kpis.medicalCount ?? data.salons.filter((s) => s.businessType === 'medical').length})</button>
+              </div>
+            </div>
             <button
               onClick={() => setShowAddSalon(!showAddSalon)}
               className="px-4 py-2 rounded-xl bg-[#C2410C] hover:bg-[#EA580C] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              {t(lang, 'Add Salon', 'नया सैलून जोड़ें')}
+              {t(lang, 'Add Salon / Medical', 'सैलून / मेडिकल जोड़ें')}
             </button>
           </div>
 
           {showAddSalon && (
             <form onSubmit={handleCreateSalon} className="card-warm rounded-2xl p-5 space-y-3 border-2 border-[#C2410C]/40">
               <div className="font-bold text-sm text-stone-900">
-                {t(lang, 'Onboard New Salon', 'नया सैलून जोड़ें')}
+                {newSalon.businessType === 'medical'
+                  ? t(lang, 'Onboard New Hospital / Medical (Auto-Approved)', 'नया अस्पताल / मेडिकल जोड़ें')
+                  : t(lang, 'Onboard New Salon (Auto-Approved)', 'नया सैलून जोड़ें')}
               </div>
               <div className="grid sm:grid-cols-3 gap-3">
-                <input required value={newSalon.salonName} onChange={(e) => setNewSalon({ ...newSalon, salonName: e.target.value })} placeholder={t(lang, 'Salon Name', 'सैलून का नाम')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+                <select
+                  value={newSalon.businessType}
+                  onChange={(e) => setNewSalon({ ...newSalon, businessType: e.target.value as BusinessType })}
+                  className="px-3 py-2 rounded-xl border-2 border-stone-300 bg-white text-sm font-bold"
+                >
+                  <option value="salon">Salon</option>
+                  <option value="medical">Medical / Hospital</option>
+                </select>
+                <input required value={newSalon.salonName} onChange={(e) => setNewSalon({ ...newSalon, salonName: e.target.value })} placeholder={newSalon.businessType === 'medical' ? 'Hospital / Medical Name' : 'Salon Name'} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <input required value={newSalon.ownerName} onChange={(e) => setNewSalon({ ...newSalon, ownerName: e.target.value })} placeholder={t(lang, 'Owner Full Name', 'मालिक का नाम')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <input required type="email" value={newSalon.ownerEmail} onChange={(e) => setNewSalon({ ...newSalon, ownerEmail: e.target.value })} placeholder={t(lang, 'Owner Email (Login)', 'मालिक का ईमेल')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <input required value={newSalon.phone} onChange={(e) => setNewSalon({ ...newSalon, phone: e.target.value })} placeholder={t(lang, 'Phone Number', 'मोबाइल नंबर')} className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
@@ -590,15 +629,15 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
                 <button type="button" onClick={() => setShowAddSalon(false)} className="px-4 py-2 rounded-xl border border-stone-200 text-xs font-semibold cursor-pointer">
                   {t(lang, 'Cancel', 'बंद करें')}
                 </button>
-                <button type="submit" className="px-5 py-2 rounded-xl bg-[#C2410C] text-white text-xs font-bold cursor-pointer">
-                  {t(lang, 'Create Salon', 'सैलून जोड़ें')}
+                <button type="submit" className={`px-5 py-2 rounded-xl text-white text-xs font-bold cursor-pointer ${newSalon.businessType === 'medical' ? 'bg-teal-700' : 'bg-[#C2410C]'}`}>
+                  {newSalon.businessType === 'medical' ? t(lang, 'Create Medical / Hospital', 'मेडिकल जोड़ें') : t(lang, 'Create Salon', 'सैलून जोड़ें')}
                 </button>
               </div>
             </form>
           )}
 
           <div className="card-warm rounded-2xl p-4 sm:p-5 overflow-x-auto space-y-3">
-          {data.salons.length === 0 ? (
+          {filteredSalons.length === 0 ? (
             <div className="py-12 text-center space-y-3">
               <Store className="w-10 h-10 text-stone-300 mx-auto" />
               <div className="font-bold text-stone-700">{t(lang, 'No salons added yet', 'अभी कोई सैलून नहीं जोड़ा गया है')}</div>
@@ -620,7 +659,7 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
             <table className="w-full text-xs sm:text-sm min-w-[900px]">
               <thead>
                 <tr className="border-b border-stone-200 text-left text-[11px] uppercase tracking-wider text-stone-500">
-                  <th className="py-2.5 pr-3">Salon</th>
+                  <th className="py-2.5 pr-3">Salon / Medical</th>
                   <th className="py-2.5 px-3">Plan</th>
                   <th className="py-2.5 px-3">Monthly ₹</th>
                   <th className="py-2.5 px-3">Renewal</th>
@@ -630,12 +669,15 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {data.salons.map((s) => (
+                {filteredSalons.map((s) => (
                   <React.Fragment key={s._id}>
                     <tr className="hover:bg-stone-50">
                       <td className="py-3 pr-3">
-                        <div className="font-bold text-stone-900">
-                          {s.name}{' '}
+                        <div className="font-bold text-stone-900 flex flex-wrap items-center gap-1.5">
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${s.businessType === 'medical' ? 'bg-teal-100 text-teal-800' : 'bg-orange-100 text-[#C2410C]'}`}>
+                            {s.businessType === 'medical' ? 'MEDICAL' : 'SALON'}
+                          </span>
+                          <span>{s.name}</span>
                           {s.approvalStatus === 'pending' ? (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">PENDING</span>
                           ) : !s.active ? (
@@ -769,11 +811,22 @@ export const SuperAdminView: React.FC<{ lang: Lang; reloadSignal: number; showTo
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <form onSubmit={handleSaveEditSalon} className="bg-white rounded-3xl p-6 max-w-lg w-full space-y-4 shadow-2xl">
             <div className="font-extrabold text-lg text-stone-900">
-              {t(lang, 'Edit Salon Details', 'सैलून की जानकारी अपडेट करें')}
+              {t(lang, 'Edit Salon / Medical Details', 'जानकारी अपडेट करें')}
             </div>
             <div className="grid sm:grid-cols-2 gap-3 text-sm">
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-[11px] font-bold text-stone-500">Business Type</span>
+                <select
+                  value={editSalonForm.businessType}
+                  onChange={(e) => setEditSalonForm({ ...editSalonForm, businessType: e.target.value as BusinessType })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] font-bold"
+                >
+                  <option value="salon">Salon</option>
+                  <option value="medical">Medical / Hospital</option>
+                </select>
+              </label>
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold text-stone-500">Salon Name</span>
+                <span className="text-[11px] font-bold text-stone-500">{editSalonForm.businessType === 'medical' ? 'Hospital / Medical Name' : 'Salon Name'}</span>
                 <input required value={editSalonForm.name} onChange={(e) => setEditSalonForm({ ...editSalonForm, name: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2]" />
               </label>
               <label className="block space-y-1">

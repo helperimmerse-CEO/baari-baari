@@ -822,12 +822,19 @@ function isSalonApproved(salon) {
   return Boolean(salon && salon.active && salon.approvalStatus !== 'pending' && salon.approvalStatus !== 'rejected');
 }
 
-// List approved active salons (PUBLIC — shows salon average rating & live crowd!)
-app.get('/api/salons', async (_req, res) => {
-  const salons = await Salon.find({
+// List approved active salons/medicals (PUBLIC — strictly filtered by ?type=salon|medical when provided!)
+app.get('/api/salons', async (req, res) => {
+  const typeParam = String(req.query.type || '').toLowerCase().trim();
+  const filter = {
     active: true,
     approvalStatus: { $nin: ['pending', 'rejected'] },
-  })
+  };
+  if (typeParam === 'medical') {
+    filter.businessType = 'medical';
+  } else if (typeParam === 'salon') {
+    filter.businessType = { $ne: 'medical' };
+  }
+  const salons = await Salon.find(filter)
     .sort({ salonRatingAvg: -1, createdAt: -1 })
     .lean();
   const list = await Promise.all(
@@ -839,6 +846,7 @@ app.get('/api/salons', async (_req, res) => {
       return {
         _id: s._id,
         slug: s.slug,
+        businessType: s.businessType === 'medical' ? 'medical' : 'salon',
         name: s.name,
         city: s.city,
         address: s.address,
@@ -900,6 +908,7 @@ app.get('/api/salons/:idOrSlug/public', async (req, res) => {
     salon: {
       _id: salon._id,
       slug: salon.slug,
+      businessType: salon.businessType === 'medical' ? 'medical' : 'salon',
       name: salon.name,
       city: salon.city,
       address: salon.address,
@@ -933,7 +942,13 @@ app.get('/api/salons/:slug/tv', async (req, res) => {
     .sort({ queueOrderAt: 1, createdAt: 1 })
     .lean();
   res.json({
-    salon: { name: salon.name, city: salon.city, shopStatus: salon.shopStatus, salonRatingAvg: salon.salonRatingAvg || 0 },
+    salon: {
+      name: salon.name,
+      city: salon.city,
+      shopStatus: salon.shopStatus,
+      businessType: salon.businessType === 'medical' ? 'medical' : 'salon',
+      salonRatingAvg: salon.salonRatingAvg || 0,
+    },
     inChair: tickets.filter((t) => t.status === 'in_service').map((t) => ({ tokenNumber: t.tokenNumber, name: t.customerName, karigar: t.karigarId?.name || 'Staff' })),
     waiting: tickets.filter((t) => t.status === 'waiting').map((t) => ({ tokenNumber: t.tokenNumber, name: t.customerName, karigar: t.karigarId?.name || 'Auto', estMin: t.estimatedDurationMin })),
   });
@@ -949,9 +964,10 @@ app.get('/api/auth/me', auth(), async (req, res) => {
     salon = await Salon.findById(user.salonId).populate('planId').lean();
     if (salon) features = getEffectiveFeatures(salon.planId, salon);
   }
+  const businessType = salon ? (salon.businessType === 'medical' ? 'medical' : 'salon') : null;
   res.json({
-    user,
-    salon: salon ? { _id: salon._id, name: salon.name, slug: salon.slug, shopStatus: salon.shopStatus, active: salon.active, features } : null,
+    user: { ...user, businessType },
+    salon: salon ? { _id: salon._id, name: salon.name, slug: salon.slug, businessType, shopStatus: salon.shopStatus, active: salon.active, features } : null,
   });
 });
 
@@ -963,9 +979,9 @@ app.get('/api/auth/customer-check', async (req, res) => {
   res.json({ exists: Boolean(user), name: user?.name || '' });
 });
 
-// Unified Login: Super Admin / Salon Owner / Customer
+// Unified Login: Super Admin / Owner (Salon or Medical) / Customer (or Patient)
 app.post('/api/auth/login', async (req, res) => {
-  const { identifier, password, role, salonSlug } = req.body || {};
+  const { identifier, password, role, salonSlug, businessType } = req.body || {};
   if (!identifier || !password) return res.status(400).json({ error: 'Email/phone and password are required' });
 
   const idClean = String(identifier).trim();
@@ -979,18 +995,31 @@ app.post('/api/auth/login', async (req, res) => {
   const ok = await bcrypt.compare(String(password), user.passwordHash);
   if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
 
-  // Block Salon Owner login until Super Admin approves the request!
+  let resolvedBusinessType = null;
+  // Block Owner login until Super Admin approves the request, AND enforce strict vertical isolation!
   if (user.role === 'owner' && user.salonId) {
     const salon = await Salon.findById(user.salonId).lean();
-    if (!salon) return res.status(404).json({ error: 'Salon record not found' });
+    if (!salon) return res.status(404).json({ error: 'Account record not found' });
+    resolvedBusinessType = salon.businessType === 'medical' ? 'medical' : 'salon';
+    if (businessType && (businessType === 'salon' || businessType === 'medical') && resolvedBusinessType !== businessType) {
+      return res.status(403).json({
+        error:
+          resolvedBusinessType === 'medical'
+            ? 'This account belongs to Hospital / Medical portal. Please switch role to Medical.'
+            : 'This account belongs to Salon Owner portal. Please switch role to Salon owner.',
+      });
+    }
     if (salon.approvalStatus === 'pending') {
       return res.status(403).json({
-        error: 'Your salon registration request is pending Super Admin approval. You will receive an approval email once verified.',
+        error:
+          resolvedBusinessType === 'medical'
+            ? 'Your Hospital / Medical registration request is pending Super Admin approval. You will receive an approval email once verified.'
+            : 'Your salon registration request is pending Super Admin approval. You will receive an approval email once verified.',
       });
     }
     if (salon.approvalStatus === 'rejected') {
       return res.status(403).json({
-        error: `Your salon request was declined. ${salon.approvalNote || 'Please contact support.'}`,
+        error: `Your registration request was declined. ${salon.approvalNote || 'Please contact support.'}`,
       });
     }
     if (!salon.active) {
@@ -1001,10 +1030,11 @@ app.post('/api/auth/login', async (req, res) => {
     }
   }
 
-  // If customer logs in via a specific Salon QR URL, automatically add that salon to allowedSalonIds!
+  // If customer/patient logs in via a specific QR URL, automatically add that listing to allowedSalonIds!
   if (user.role === 'customer' && salonSlug) {
     const targetSalon = await Salon.findOne({ slug: String(salonSlug).toLowerCase(), active: true, approvalStatus: { $nin: ['pending', 'rejected'] } });
     if (targetSalon) {
+      resolvedBusinessType = targetSalon.businessType === 'medical' ? 'medical' : 'salon';
       const exists = (user.allowedSalonIds || []).some((id) => String(id) === String(targetSalon._id));
       if (!exists) {
         user.allowedSalonIds = [...(user.allowedSalonIds || []), targetSalon._id];
@@ -1023,6 +1053,7 @@ app.post('/api/auth/login', async (req, res) => {
       email: user.email,
       phone: user.phone,
       salonId: user.salonId,
+      businessType: resolvedBusinessType,
       allowedSalonIds: user.allowedSalonIds,
       createdBySalonId: user.createdBySalonId,
       karigarId: user.karigarId,
@@ -1030,12 +1061,14 @@ app.post('/api/auth/login', async (req, res) => {
   });
 });
 
-// Owner Registration REQUEST (creates PENDING salon — cannot login until Super Admin approves!)
+// Owner Registration REQUEST (creates PENDING Salon OR Medical/Hospital — cannot login until Super Admin approves!)
 app.post('/api/auth/register-owner', async (req, res) => {
   try {
-    const { salonName, ownerName, email, phone, password, city, address, lat, lng, planCode } = req.body || {};
+    const { salonName, ownerName, email, phone, password, city, address, lat, lng, planCode, businessType } = req.body || {};
+    const vType = businessType === 'medical' ? 'medical' : 'salon';
+    const vLabel = vType === 'medical' ? 'Hospital / Medical' : 'Salon';
     if (!salonName || !ownerName || !email || !phone || !password) {
-      return res.status(400).json({ error: 'Salon name, owner name, email, phone & password are required' });
+      return res.status(400).json({ error: `${vLabel} name, owner name, email, phone & password are required` });
     }
     const emailClean = String(email).toLowerCase().trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
@@ -1076,6 +1109,7 @@ app.post('/api/auth/register-owner', async (req, res) => {
 
     const salon = await Salon.create({
       slug,
+      businessType: vType,
       name: String(salonName).trim(),
       ownerId: owner._id,
       ownerName: owner.name,
@@ -1098,7 +1132,7 @@ app.post('/api/auth/register-owner', async (req, res) => {
     await Notification.create({
       target: 'super_admin',
       salonId: salon._id,
-      title: `🆕 Salon Approval Request: ${salon.name}`,
+      title: `${vType === 'medical' ? '🏥 Medical' : '🆕 Salon'} Approval Request: ${salon.name}`,
       body: `${owner.name} (${owner.phone}, ${owner.email}) requested ${plan.name}. Call/send payment link & approve.`,
       type: 'info',
     });
@@ -1109,7 +1143,7 @@ app.post('/api/auth/register-owner', async (req, res) => {
       pending: true,
       message:
         'Your registration request has been sent to Super Admin. You will receive payment details & an approval email before signing in.',
-      salon: { _id: salon._id, name: salon.name, slug: salon.slug, approvalStatus: 'pending' },
+      salon: { _id: salon._id, name: salon.name, slug: salon.slug, businessType: vType, approvalStatus: 'pending' },
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Registration request failed' });
@@ -1232,7 +1266,15 @@ app.post('/api/auth/login-karigar', async (req, res) => {
   }
   res.json({
     token: signToken(user),
-    user: { _id: user._id, role: 'karigar', name: karigar.name, phone: karigar.phone, salonId: salon._id, karigarId: karigar._id },
+    user: {
+      _id: user._id,
+      role: 'karigar',
+      name: karigar.name,
+      phone: karigar.phone,
+      salonId: salon._id,
+      businessType: salon.businessType === 'medical' ? 'medical' : 'salon',
+      karigarId: karigar._id,
+    },
   });
 });
 
@@ -1254,6 +1296,7 @@ app.get('/api/admin/overview', auth(['super_admin']), async (_req, res) => {
       ]);
       return {
         ...s,
+        businessType: s.businessType === 'medical' ? 'medical' : 'salon',
         effectivePriceMonthly: getEffectivePrice(s.planId, s),
         effectiveFeatures: getEffectiveFeatures(s.planId, s),
         stats: { karigarCount, serviceCount, completedCount },
@@ -1267,6 +1310,8 @@ app.get('/api/admin/overview', auth(['super_admin']), async (_req, res) => {
   res.json({
     kpis: {
       totalSalons: enrichedSalons.length,
+      salonCount: enrichedSalons.filter((s) => s.businessType !== 'medical').length,
+      medicalCount: enrichedSalons.filter((s) => s.businessType === 'medical').length,
       activeSalons: approvedActive.length,
       pendingRequests: pendingRequests.length,
       totalMrr: approvedActive.reduce((sum, s) => sum + s.effectivePriceMonthly, 0),
@@ -1316,12 +1361,14 @@ app.patch('/api/admin/plans/:planId', auth(['super_admin']), async (req, res) =>
   res.json({ plan });
 });
 
-// Super Admin adds salon directly (pre-approved!)
+// Super Admin adds Salon OR Hospital/Medical directly (pre-approved!)
 app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
   try {
-    const { salonName, ownerName, ownerEmail, phone, password, city, address, planId, customPriceMonthly } = req.body || {};
+    const { salonName, ownerName, ownerEmail, phone, password, city, address, planId, customPriceMonthly, businessType } = req.body || {};
+    const vType = businessType === 'medical' ? 'medical' : 'salon';
+    const vLabel = vType === 'medical' ? 'Hospital / Medical' : 'Salon';
     if (!salonName || !ownerName || !ownerEmail || !phone || !password) {
-      return res.status(400).json({ error: 'Salon name, owner name, email, phone & password are required' });
+      return res.status(400).json({ error: `${vLabel} name, owner name, email, phone & password are required` });
     }
     const emailClean = String(ownerEmail).toLowerCase().trim();
     if (await User.exists({ email: emailClean })) return res.status(409).json({ error: 'Owner email is already registered' });
@@ -1344,6 +1391,7 @@ app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
     const renewal = computeRenewalDate(plan, now);
     const salon = await Salon.create({
       slug,
+      businessType: vType,
       name: String(salonName).trim(),
       ownerId: owner._id,
       ownerName: owner.name,
@@ -1366,8 +1414,8 @@ app.post('/api/admin/salons', auth(['super_admin']), async (req, res) => {
     await owner.save();
 
     const appUrl = getPublicAppUrl(req);
-    const emailSubject = `Welcome to Baari — ${salon.name} is Approved!`;
-    const emailBody = `Hi ${owner.name},\n\nYour salon "${salon.name}" has been created and approved on Baari.\n\nOwner Login: ${appUrl}\nYour Salon Customer Link: ${appUrl}/?salon=${salon.slug}\nPlan: ${plan.name}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nThank you,\nBaari Team`;
+    const emailSubject = `Welcome to Baari-Baari — ${salon.name} (${vLabel}) is Approved!`;
+    const emailBody = `Hi ${owner.name},\n\nYour ${vLabel.toLowerCase()} "${salon.name}" has been created and approved on Baari-Baari.\n\nOwner Login: ${appUrl}\nYour Dedicated QR/Customer Link: ${appUrl}/?salon=${salon.slug}\nPlan: ${plan.name}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nThank you,\nBaari-Baari Team`;
     const emailLog = await sendEmail({
       to: owner.email,
       subject: emailSubject,
@@ -1410,8 +1458,9 @@ app.post('/api/admin/salons/:salonId/approve', auth(['super_admin']), async (req
 
   const appUrl = getPublicAppUrl(req);
   const salonUrl = `${appUrl}/?salon=${salon.slug}`;
-  const emailSubject = `Your Salon Request is Approved — ${salon.name} | Baari`;
-  const emailBody = `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" has been APPROVED by Super Admin.\n\nYou can now log in to your Owner Dashboard:\n${appUrl}\n\nYour dedicated Salon Page / Customer QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari!`;
+  const vLabel = salon.businessType === 'medical' ? 'Hospital / Medical' : 'Salon';
+  const emailSubject = `Your ${vLabel} Request is Approved — ${salon.name} | Baari-Baari`;
+  const emailBody = `Congratulations ${salon.ownerName}!\n\nYour registration request for "${salon.name}" (${vLabel}) has been APPROVED by Super Admin.\n\nYou can now log in to your Dashboard:\n${appUrl}\n\nYour dedicated Page / QR Link:\n${salonUrl}\n\nPlan: ${salon.planId?.name || 'Approved'}\nNext Renewal: ${renewal.toISOString().slice(0, 10)}\n\nWelcome to Baari-Baari!`;
   const emailLog = await sendEmail({
     to: salon.ownerEmail,
     subject: emailSubject,
@@ -1440,8 +1489,9 @@ app.post('/api/admin/salons/:salonId/reject', auth(['super_admin']), async (req,
   salon.approvalNote = String(req.body?.note || 'Please contact Super Admin for verification.');
   await salon.save();
 
-  const emailSubject = `Salon Registration Update — ${salon.name}`;
-  const emailBody = `Hi ${salon.ownerName},\n\nYour registration request for "${salon.name}" could not be approved at this time.\nReason: ${salon.approvalNote}\n\nPlease contact our team for assistance.`;
+  const vLabel = salon.businessType === 'medical' ? 'Hospital / Medical' : 'Salon';
+  const emailSubject = `${vLabel} Registration Update — ${salon.name}`;
+  const emailBody = `Hi ${salon.ownerName},\n\nYour registration request for "${salon.name}" (${vLabel}) could not be approved at this time.\nReason: ${salon.approvalNote}\n\nPlease contact our team for assistance.`;
   const emailLog = await sendEmail({
     to: salon.ownerEmail,
     subject: emailSubject,
@@ -1489,7 +1539,8 @@ app.patch('/api/admin/salons/:salonId', auth(['super_admin']), async (req, res) 
   const salon = await Salon.findById(req.params.salonId);
   if (!salon) return res.status(404).json({ error: 'Salon not found' });
   const wasActive = salon.active;
-  const { name, ownerName, ownerEmail, phone, city, address, active, planId, customPriceMonthly, paymentDue, renewalDate, renewOneMonth, featureOverrides } = req.body || {};
+  const { name, ownerName, ownerEmail, phone, city, address, active, planId, customPriceMonthly, paymentDue, renewalDate, renewOneMonth, featureOverrides, businessType } = req.body || {};
+  if (businessType === 'salon' || businessType === 'medical') salon.businessType = businessType;
   if (name !== undefined && String(name).trim()) salon.name = String(name).trim();
   if (ownerName !== undefined && String(ownerName).trim()) salon.ownerName = String(ownerName).trim();
   if (ownerEmail !== undefined && String(ownerEmail).trim()) {
@@ -2050,7 +2101,7 @@ app.get('/api/karigar/dashboard', auth(['karigar']), async (req, res) => {
   const earnedForSalonToday = completedToday.reduce((s, tk) => s + tk.totalPrice, 0);
   res.json({
     karigar,
-    salon: { _id: salon._id, name: salon.name, shopStatus: salon.shopStatus, features },
+    salon: { _id: salon._id, name: salon.name, businessType: salon.businessType === 'medical' ? 'medical' : 'salon', shopStatus: salon.shopStatus, features },
     queue: activeTickets.map(sanitize),
     completedToday: completedToday.map(sanitize),
     summary: {
@@ -2381,7 +2432,7 @@ app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
       { status: 'completed', ratingPrompted: true, $or: [{ rating: null }, { salonRating: null }] },
     ],
   })
-    .populate('salonId', 'name slug city address phone shopStatus location settings salonRatingAvg salonRatingCount')
+    .populate('salonId', 'name slug businessType city address phone shopStatus location settings salonRatingAvg salonRatingCount')
     .populate('karigarId', 'name specialty status avatarColor')
     .sort({ queueOrderAt: 1, createdAt: -1 })
     .limit(20)
@@ -2429,7 +2480,7 @@ app.get('/api/customer/tickets', auth(['customer']), async (req, res) => {
     active: true,
     approvalStatus: { $nin: ['pending', 'rejected'] },
   })
-    .select('name slug city shopStatus salonRatingAvg salonRatingCount')
+    .select('name slug businessType city shopStatus salonRatingAvg salonRatingCount')
     .lean();
 
   const notifications = await Notification.find({

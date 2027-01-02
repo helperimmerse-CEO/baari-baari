@@ -3,7 +3,7 @@ import { Star, Clock, Users } from 'lucide-react';
 import { api, subscribeRealtime } from '../api';
 
 interface TvData {
-  salon: { name: string; city: string; shopStatus: string; salonRatingAvg: number };
+  salon: { name: string; city: string; businessType?: 'salon' | 'medical'; shopStatus: string; salonRatingAvg: number };
   inChair: { tokenNumber: number; name: string; karigar: string }[];
   waiting: { tokenNumber: number; name: string; karigar: string; estMin: number }[];
 }
@@ -35,11 +35,15 @@ export const TvScreenView: React.FC<{ slug: string }> = ({ slug }) => {
     );
   }
 
+  const isMed = data.salon.businessType === 'medical';
+
   return (
     <div className="min-h-screen bg-stone-950 text-white p-6 sm:p-10 flex flex-col gap-8">
       <div className="flex items-center justify-between border-b border-stone-800 pb-6">
         <div>
-          <div className="text-orange-400 text-sm font-bold uppercase tracking-widest">Baari Live Queue</div>
+          <div className={`${isMed ? 'text-teal-400' : 'text-orange-400'} text-sm font-bold uppercase tracking-widest`}>
+            {isMed ? 'Baari-Baari Medical Live Queue' : 'Baari-Baari Live Queue'}
+          </div>
           <h1 className="text-4xl sm:text-5xl font-extrabold mt-1">{data.salon.name}</h1>
           <div className="text-stone-400 text-lg mt-1 flex items-center gap-3">
             <span>{data.salon.city}</span>
@@ -66,10 +70,10 @@ export const TvScreenView: React.FC<{ slug: string }> = ({ slug }) => {
       <div className="grid lg:grid-cols-2 gap-8 flex-1">
         <div className="bg-emerald-950/60 border border-emerald-700/60 rounded-3xl p-6 space-y-4">
           <div className="text-emerald-300 text-xl font-extrabold uppercase tracking-wider flex items-center gap-2">
-            <Users className="w-6 h-6" /> Now Serving (In Chair)
+            <Users className="w-6 h-6" /> {isMed ? 'Now Serving (In Cabin)' : 'Now Serving (In Chair)'}
           </div>
           {data.inChair.length === 0 ? (
-            <div className="text-stone-400 text-xl py-10">Chair is ready!</div>
+            <div className="text-stone-400 text-xl py-10">{isMed ? 'Cabin is ready!' : 'Chair is ready!'}</div>
           ) : (
             data.inChair.map((c) => (
               <div key={c.tokenNumber} className="bg-emerald-900/50 rounded-2xl p-5 flex items-center justify-between">

@@ -54,6 +54,12 @@ UserSchema.index({ role: 1, phone: 1 });
 const SalonSchema = new mongoose.Schema(
   {
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    businessType: {
+      type: String,
+      enum: ['salon', 'medical'],
+      default: 'salon',
+      index: true,
+    },
     name: { type: String, required: true, trim: true },
     ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     ownerName: { type: String, required: true, trim: true },
@@ -139,7 +145,7 @@ const ServiceSchema = new mongoose.Schema(
     durationMin: { type: Number, required: true, min: 1 },
     category: {
       type: String,
-      enum: ['hair', 'beard', 'facial', 'massage', 'combo', 'other'],
+      enum: ['hair', 'beard', 'facial', 'massage', 'combo', 'consultation', 'checkup', 'lab', 'dental', 'pharmacy', 'other'],
       default: 'hair',
     },
     active: { type: Boolean, default: true },

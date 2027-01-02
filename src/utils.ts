@@ -101,6 +101,7 @@ export interface BilingualAlertOptions {
   nowServingToken?: number | null;
   peopleAhead?: number;
   waitMin?: number;
+  businessType?: 'salon' | 'medical';
 }
 
 /** Speak fast, clear turn announcement FIRST in Hindi, THEN in English — supports single OR grouped simultaneous tokens! */
@@ -112,7 +113,8 @@ export function speakBilingualAlert(
     typeof stageOrOpts === 'string'
       ? { stage: stageOrOpts, tokenNumber: tokenNumberArg ?? 0 }
       : stageOrOpts;
-  const { stage, tokenNumber, tokenName, tokenNumbers, nowServingToken, peopleAhead = 0, waitMin = 0 } = opts;
+  const { stage, tokenNumber, tokenName, tokenNumbers, nowServingToken, peopleAhead = 0, waitMin = 0, businessType = 'salon' } = opts;
+  const isMed = businessType === 'medical';
 
   playChime(stage === 'now' ? 'alarm' : stage === 'next' ? 'turn' : 'soft');
   try {
@@ -132,21 +134,31 @@ export function speakBilingualAlert(
     const cleanName = tokenName ? tokenName.replace(/[()]/g, ' ').trim() : '';
     const nameHi = cleanName ? `, ${cleanName}` : '';
     const nameEn = cleanName ? `, ${cleanName}` : '';
-    const servingHi = nowServingToken ? ` अभी टोकन नंबर ${nowServingToken} की कटिंग चल रही है।` : '';
-    const servingEn = nowServingToken ? ` Now cutting token ${nowServingToken}.` : '';
+    const spotHi = isMed ? 'केबिन' : 'कुर्सी';
+    const spotEn = isMed ? 'cabin' : 'chair';
+    const servingHi = nowServingToken
+      ? isMed
+        ? ` अभी टोकन नंबर ${nowServingToken} चल रहा है।`
+        : ` अभी टोकन नंबर ${nowServingToken} की कटिंग चल रही है।`
+      : '';
+    const servingEn = nowServingToken
+      ? isMed
+        ? ` Now serving token ${nowServingToken}.`
+        : ` Now cutting token ${nowServingToken}.`
+      : '';
 
     let hiText = '';
     let enText = '';
 
     if (isMulti && stage === 'now') {
-      hiText = `ध्यान दें! ${multiCount} टोकन का नंबर आ गया है — टोकन नंबर ${multiHiList}। कृपया अपनी-अपनी कुर्सी पर जाएँ।`;
-      enText = `Attention! ${multiCount} tokens are ready now — token numbers ${multiEnList}. Please proceed to your chairs.`;
+      hiText = `ध्यान दें! ${multiCount} टोकन का नंबर आ गया है — टोकन नंबर ${multiHiList}। कृपया अपनी-अपनी ${spotHi} पर जाएँ।`;
+      enText = `Attention! ${multiCount} tokens are ready now — token numbers ${multiEnList}. Please proceed to your ${spotEn}s.`;
     } else if (isMulti && stage === 'next') {
       hiText = `ध्यान दें! ${multiCount} टोकन का अगला नंबर है — टोकन नंबर ${multiHiList}। तैयार रहें।`;
       enText = `Attention! ${multiCount} tokens are next — token numbers ${multiEnList}. Please get ready.`;
     } else if (stage === 'now') {
-      hiText = `टोकन नंबर ${tokenNumber}${nameHi} — आपका नंबर आ गया है! तुरंत कुर्सी पर पहुँचें।${servingHi}`;
-      enText = `Token ${tokenNumber}${nameEn} — your turn NOW! Proceed to the chair.${servingEn}`;
+      hiText = `टोकन नंबर ${tokenNumber}${nameHi} — आपका नंबर आ गया है! तुरंत ${spotHi} पर पहुँचें।${servingHi}`;
+      enText = `Token ${tokenNumber}${nameEn} — your turn NOW! Proceed to the ${spotEn}.${servingEn}`;
     } else if (stage === 'next') {
       hiText = `टोकन नंबर ${tokenNumber}${nameHi} — अगला नंबर आपका है!${servingHi} तैयार रहें।`;
       enText = `Token ${tokenNumber}${nameEn} — you are NEXT!${servingEn} Get ready.`;

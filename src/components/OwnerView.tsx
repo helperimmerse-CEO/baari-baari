@@ -37,6 +37,7 @@ type Tab = 'queue' | 'walkin' | 'customers' | 'ledger' | 'staff' | 'ratings' | '
 interface OwnerData {
   salon: {
     _id: string;
+    businessType?: 'salon' | 'medical';
     name: string;
     slug: string;
     ownerName: string;
@@ -382,6 +383,10 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
   }
 
   const { salon } = data;
+  const isMed = salon.businessType === 'medical';
+  const orgWord = isMed ? 'Hospital / Medical' : 'Salon';
+  const customerWord = isMed ? 'Patient' : 'Customer';
+  const staffWord = isMed ? 'Doctor / Staff' : 'Employee';
   const features = salon.features;
   const bookingUrl = typeof window !== 'undefined' ? `${window.location.origin}/?salon=${salon.slug}` : '';
   const qrSignupUrl = typeof window !== 'undefined' ? `${window.location.origin}/?salon=${salon.slug}&src=qr` : '';
@@ -390,11 +395,11 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
   const tabs: { id: Tab; en: string; hi: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'queue', en: 'Live Queue', hi: 'लाइव लाइन', icon: <Clock className="w-3.5 h-3.5" />, badge: data.swaps.length },
     { id: 'walkin', en: 'Walk-in', hi: 'वॉक-इन', icon: <Plus className="w-3.5 h-3.5" /> },
-    { id: 'customers', en: 'Customers', hi: 'ग्राहक', icon: <UserCheck className="w-3.5 h-3.5" /> },
+    { id: 'customers', en: isMed ? 'Patients' : 'Customers', hi: isMed ? 'मरीज़' : 'ग्राहक', icon: <UserCheck className="w-3.5 h-3.5" /> },
     { id: 'ledger', en: 'Earnings', hi: 'कमाई व कैश', icon: <IndianRupee className="w-3.5 h-3.5" />, badge: data.pendingCash.length },
-    { id: 'staff', en: 'Staff & Leave', hi: 'कारीगर व छुट्टी', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'staff', en: isMed ? 'Doctors & Leave' : 'Staff & Leave', hi: isMed ? 'डॉक्टर व छुट्टी' : 'कारीगर व छुट्टी', icon: <Users className="w-3.5 h-3.5" /> },
     ...(features.privateRatings ? [{ id: 'ratings' as Tab, en: 'Ratings & Feedback', hi: 'रेटिंग व फीडबैक', icon: <Star className="w-3.5 h-3.5" /> }] : []),
-    { id: 'services', en: 'Services & Salon', hi: 'सर्विस व सैलून', icon: <Settings className="w-3.5 h-3.5" /> },
+    { id: 'services', en: isMed ? 'Services & Clinic' : 'Services & Salon', hi: isMed ? 'सर्विस व मेडिकल' : 'सर्विस व सैलून', icon: <Settings className="w-3.5 h-3.5" /> },
     ...(features.qrBooking ? [{ id: 'qr' as Tab, en: 'QR Poster', hi: 'QR पोस्टर', icon: <QrCode className="w-3.5 h-3.5" /> }] : []),
   ];
 
@@ -428,8 +433,8 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
             </span>
           </div>
           <div className="flex flex-wrap gap-2 mt-2">
-            <button onClick={() => { copyText(bookingUrl); showToast('Salon customer URL copied!', 'ok'); }} className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-orange-50 border border-orange-200 text-[#C2410C] inline-flex items-center gap-1 cursor-pointer">
-              <Copy className="w-3 h-3" /> Copy Salon URL
+            <button onClick={() => { copyText(bookingUrl); showToast(`${orgWord} URL copied!`, 'ok'); }} className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 cursor-pointer ${isMed ? 'bg-teal-50 border-teal-200 text-teal-700' : 'bg-orange-50 border-orange-200 text-[#C2410C]'}`}>
+              <Copy className="w-3 h-3" /> Copy {isMed ? 'Medical' : 'Salon'} URL
             </button>
             <a href={tvUrl} target="_blank" rel="noreferrer" className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-stone-900 text-white inline-flex items-center gap-1">
               <Tv className="w-3 h-3" /> Open TV Screen
@@ -456,10 +461,10 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
       {(data.services.length === 0 || data.karigars.length === 0) && (
         <div className="rounded-2xl bg-amber-50 border border-amber-300 p-4 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <b>{t(lang, 'First-time Salon Setup:', 'पहली बार सैलून सेटअप:')}</b>{' '}
-            {data.services.length === 0 && t(lang, 'Add your services & prices. ', 'अपनी सर्विस व दाम जोड़ें। ')}
-            {data.karigars.length === 0 && t(lang, 'Add employees (with 4-digit PIN login). ', 'कारीगर व 4-अंक PIN जोड़ें। ')}
-            {salon.location?.lat == null && t(lang, 'Capture Salon GPS for live distance tracking.', 'GPS लोकेशन सेव करें।')}
+            <b>{isMed ? t(lang, 'First-time Medical Setup:', 'पहली बार मेडिकल सेटअप:') : t(lang, 'First-time Salon Setup:', 'पहली बार सैलून सेटअप:')}</b>{' '}
+            {data.services.length === 0 && t(lang, 'Add your services & fees. ', 'अपनी सर्विस व फीस जोड़ें। ')}
+            {data.karigars.length === 0 && t(lang, `Add ${staffWord.toLowerCase()} (with 4-digit PIN login). `, 'स्टाफ व 4-अंक PIN जोड़ें। ')}
+            {salon.location?.lat == null && t(lang, `Capture ${orgWord} GPS for live distance tracking.`, 'GPS लोकेशन सेव करें।')}
           </div>
           <div className="flex gap-2">
             {data.services.length === 0 && (
@@ -496,7 +501,7 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
       {tab === 'queue' && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="card-warm rounded-2xl p-4"><div className="text-xs text-stone-500">In Chair</div><div className="text-2xl font-extrabold text-emerald-700 mt-1">{data.stats.inServiceCount}</div></div>
+            <div className="card-warm rounded-2xl p-4"><div className="text-xs text-stone-500">{isMed ? 'In Cabin' : 'In Chair'}</div><div className="text-2xl font-extrabold text-emerald-700 mt-1">{data.stats.inServiceCount}</div></div>
             <div className="card-warm rounded-2xl p-4"><div className="text-xs text-stone-500">Waiting</div><div className="text-2xl font-extrabold text-[#C2410C] mt-1">{data.stats.waitingCount}</div></div>
             <div className="card-warm rounded-2xl p-4"><div className="text-xs text-stone-500">Today Revenue</div><div className="text-2xl font-extrabold text-stone-900 mt-1">{formatMoney(data.stats.totalRevenue)}</div></div>
             <div className="card-warm rounded-2xl p-4 bg-amber-50/70 border-amber-200"><div className="text-xs text-amber-800">Pending Cash</div><div className="text-2xl font-extrabold text-amber-900 mt-1">{formatMoney(data.stats.pendingCashAmount)}</div></div>
@@ -719,9 +724,9 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
         <div className="space-y-4">
           <form onSubmit={handleCreateCustomer} className="card-warm rounded-2xl p-4 sm:p-5 space-y-3 border-2 border-[#C2410C]/25">
             <div>
-              <h2 className="font-extrabold text-base text-stone-900">+ Add Customer Account to Your Salon</h2>
+              <h2 className="font-extrabold text-base text-stone-900">+ Add {customerWord} Account to Your {orgWord}</h2>
               <p className="text-xs text-stone-500">
-                If this mobile number already has a Baari account at another salon, your salon is safely added to their account list without duplication.
+                If this mobile number already has a Baari-Baari account elsewhere, your {orgWord.toLowerCase()} is safely added to their list without duplication.
               </p>
             </div>
             <div className="grid sm:grid-cols-3 gap-2.5">
@@ -736,8 +741,8 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
 
           <div className="card-warm rounded-2xl p-4 sm:p-5 space-y-3 overflow-x-auto">
             <div>
-              <h2 className="font-extrabold text-base text-stone-900">Your Salon Customers ({data.customers.length})</h2>
-              <p className="text-xs text-stone-500">Strictly private to your salon — invite links open only your salon’s live queue.</p>
+              <h2 className="font-extrabold text-base text-stone-900">Your {orgWord} {customerWord}s ({data.customers.length})</h2>
+              <p className="text-xs text-stone-500">Strictly private to your {orgWord.toLowerCase()} — invite links open only your live queue.</p>
             </div>
             {data.customers.length === 0 ? (
               <div className="py-8 text-center text-xs text-stone-400">No customers yet. Add one above or share your Salon QR URL!</div>
@@ -850,9 +855,9 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
         <div className="grid lg:grid-cols-12 gap-4">
           <div className="lg:col-span-7 space-y-4">
             <div className="card-warm rounded-2xl p-4 space-y-2.5">
-              <h2 className="font-bold text-base">Employees ({data.karigars.length} / {salon.planId?.maxKarigars ?? '∞'})</h2>
+              <h2 className="font-bold text-base">{staffWord}s ({data.karigars.length} / {salon.planId?.maxKarigars ?? '∞'})</h2>
               {data.karigars.length === 0 ? (
-                <div className="text-xs text-stone-400 py-4">No employees added yet. Add your first karigar on the right.</div>
+                <div className="text-xs text-stone-400 py-4">No {staffWord.toLowerCase()} added yet. Add your first on the right.</div>
               ) : (
                 data.karigars.map((k) => (
                   <div key={k._id} className="p-3 rounded-xl bg-[#FAF7F2] border border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -935,10 +940,10 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
 
           <div className="lg:col-span-5 space-y-4">
             <form onSubmit={addKarigar} className="card-warm rounded-2xl p-4 space-y-2.5">
-              <div className="font-bold text-sm">+ Add Employee (Sets Login PIN)</div>
+              <div className="font-bold text-sm">+ Add {staffWord} (Sets Login PIN)</div>
               <input required value={kForm.name} onChange={(e) => setKForm({ ...kForm, name: e.target.value })} placeholder="Full Name" className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
               <input required value={kForm.phone} onChange={(e) => setKForm({ ...kForm, phone: e.target.value })} placeholder="Mobile Number (for login)" className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
-              <input value={kForm.specialty} onChange={(e) => setKForm({ ...kForm, specialty: e.target.value })} placeholder="Specialty (e.g. Fade & Beard)" className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+              <input value={kForm.specialty} onChange={(e) => setKForm({ ...kForm, specialty: e.target.value })} placeholder={isMed ? 'Specialty (e.g. General Physician / Dental)' : 'Specialty (e.g. Fade & Beard)'} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
               <div className="grid grid-cols-3 gap-2">
                 <input required minLength={4} value={kForm.pin} onChange={(e) => setKForm({ ...kForm, pin: e.target.value })} placeholder="4-digit PIN" className="px-2.5 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-xs font-bold" />
                 <input type="number" value={kForm.commissionPercent} onChange={(e) => setKForm({ ...kForm, commissionPercent: e.target.value })} placeholder="Comm %" className="px-2.5 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-xs" />
@@ -975,11 +980,11 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
         <div className="space-y-4">
           <div className="card-hero rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="font-extrabold text-base flex items-center gap-2"><Star className="w-5 h-5 fill-amber-400 text-amber-400" /> Employee Ratings (Private) &amp; Salon Ratings (Public)</div>
-              <p className="text-xs text-stone-300 mt-0.5">Click any employee below to view all their customer feedback &amp; cutting count.</p>
+              <div className="font-extrabold text-base flex items-center gap-2"><Star className="w-5 h-5 fill-amber-400 text-amber-400" /> {staffWord} Ratings (Private) &amp; {orgWord} Ratings (Public)</div>
+              <p className="text-xs text-stone-300 mt-0.5">Click any {staffWord.toLowerCase()} below to view all their feedback &amp; completed count.</p>
             </div>
             <div className="bg-white/15 px-4 py-2 rounded-xl text-center">
-              <div className="text-[10px] text-stone-300">Public Salon Rating</div>
+              <div className="text-[10px] text-stone-300">Public {isMed ? 'Medical' : 'Salon'} Rating</div>
               <div className="text-xl font-extrabold text-amber-400">{salon.salonRatingAvg || '—'} ★ <span className="text-xs text-white font-normal">({salon.salonRatingCount || 0})</span></div>
             </div>
           </div>
@@ -1053,8 +1058,8 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
           </div>
           <div className="lg:col-span-5 space-y-4">
             <form onSubmit={handleSaveSalonDetails} className="card-warm rounded-2xl p-4 space-y-2.5 text-xs">
-              <h2 className="font-bold text-base">Salon Profile &amp; Details</h2>
-              <input required value={salonForm.name} onChange={(e) => setSalonForm({ ...salonForm, name: e.target.value })} placeholder="Salon Name" className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
+              <h2 className="font-bold text-base">{orgWord} Profile &amp; Details</h2>
+              <input required value={salonForm.name} onChange={(e) => setSalonForm({ ...salonForm, name: e.target.value })} placeholder={`${orgWord} Name`} className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
               <div className="grid grid-cols-2 gap-2">
                 <input required value={salonForm.ownerName} onChange={(e) => setSalonForm({ ...salonForm, ownerName: e.target.value })} placeholder="Owner Name" className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
                 <input required value={salonForm.phone} onChange={(e) => setSalonForm({ ...salonForm, phone: e.target.value })} placeholder="Phone" className="px-3 py-2 rounded-xl border border-stone-200 bg-[#FAF7F2] text-sm" />
@@ -1069,10 +1074,10 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
             </form>
 
             <div className="card-warm rounded-2xl p-4 space-y-3 text-xs">
-              <h2 className="font-bold text-base">Salon GPS &amp; Smart Queue Settings</h2>
+              <h2 className="font-bold text-base">{orgWord} GPS &amp; Smart Queue Settings</h2>
               <button onClick={captureSalonGps} className="w-full py-2.5 rounded-xl bg-stone-900 text-white font-bold flex items-center justify-center gap-2 cursor-pointer">
                 <MapPin className="w-4 h-4 text-orange-400" />
-                {salon.location?.lat != null ? `Update Salon GPS (${salon.location.lat.toFixed(4)}, ${salon.location.lng?.toFixed(4)})` : 'Capture Current Salon GPS Location'}
+                {salon.location?.lat != null ? `Update GPS (${salon.location.lat.toFixed(4)}, ${salon.location.lng?.toFixed(4)})` : `Capture Current ${orgWord} GPS Location`}
               </button>
               <label className="block space-y-1">
                 <span className="font-semibold">Auto-Swap Wait Time (min)</span>
@@ -1110,7 +1115,7 @@ export const OwnerView: React.FC<{ lang: Lang; reloadSignal: number; showToast: 
       {tab === 'qr' && features.qrBooking && (
         <div className="max-w-xl mx-auto space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-extrabold text-lg">Printable Salon Mirror QR Poster</h2>
+            <h2 className="font-extrabold text-lg">Printable {orgWord} QR Poster</h2>
             <button onClick={() => window.print()} className="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"><Printer className="w-4 h-4" /> Print</button>
           </div>
           <div id="qr-poster-print" className="bg-white border-4 border-[#C2410C] rounded-3xl p-8 text-center space-y-5 shadow-lg">
