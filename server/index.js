@@ -778,7 +778,8 @@ async function seedSystemDefaults() {
   }
 
   const adminEmail = (process.env.SUPER_ADMIN_EMAIL || 'laxmi.helperimmerse@gmail.com').toLowerCase().trim();
-  const adminPassword = process.env.SUPER_ADMIN_PASSWORD || '12345678';
+  const explicitAdminPassword = process.env.SUPER_ADMIN_PASSWORD || '';
+  const adminPassword = explicitAdminPassword || '12345678';
   const adminName = process.env.SUPER_ADMIN_NAME || 'Laxmi Sharma';
 
   const existingAdmin = await User.findOne({ email: adminEmail });
@@ -792,6 +793,13 @@ async function seedSystemDefaults() {
       passwordHash,
     });
     console.log(`✅ Created Super Admin account: ${adminEmail}`);
+  } else if (explicitAdminPassword) {
+    const matches = await bcrypt.compare(explicitAdminPassword, existingAdmin.passwordHash || '');
+    if (!matches) {
+      existingAdmin.passwordHash = await bcrypt.hash(explicitAdminPassword, 10);
+      await existingAdmin.save();
+      console.log(`✅ Synced Super Admin password from env for: ${adminEmail}`);
+    }
   }
 
   // Auto-migrate any existing active salons created before approvalStatus existed
