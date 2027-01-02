@@ -1,14 +1,14 @@
 {
-  "name": "Baari — Live Salon Queue & Booking",
-  "short_name": "Baari",
-  "description": "Live salon queue, QR booking, staff management & billing powered by real-time updates.",
+  "name": "Baari-Baari — Live Queue & Token Platform",
+  "short_name": "Baari-Baari",
+  "description": "Live queue, token booking, QR check-in, staff management & billing for Salons, Hospitals & Medicals.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FAF7F2",
-  "theme_color": "#C2410C",
+  "theme_color": "#1C1917",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%23C2410C'/%3E%3Ctext x='96' y='124' font-size='96' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EB%3C/text%3E%3C/svg%3E",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%231C1917'/%3E%3Ctext x='96' y='124' font-size='96' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EB%3C/text%3E%3C/svg%3E",
       "sizes": "192x192",
       "type": "image/svg+xml"
     }
