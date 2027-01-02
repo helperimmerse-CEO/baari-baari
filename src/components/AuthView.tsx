@@ -686,7 +686,7 @@ export const AuthView: React.FC<Props> = ({
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={isMedical ? 'Search hospital, medical or city...' : 'Search salon or city...'}
+                  placeholder={isMedical ? 'Search hospital, medical or city...' : isSuperAdminPortal ? 'Search salon, medical or city...' : 'Search salon or city...'}
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-white text-xs"
                 />
               </div>
@@ -694,15 +694,17 @@ export const AuthView: React.FC<Props> = ({
 
             {filteredSalons.length === 0 ? (
               <div className="card-warm rounded-2xl p-10 text-center text-xs text-stone-400">
-                {isMedical ? 'No approved hospitals or medicals listed yet.' : 'No approved salons listed yet.'}
+                {isMedical ? 'No approved hospitals or medicals listed yet.' : isSuperAdminPortal ? 'No approved salons or medicals listed yet.' : 'No approved salons listed yet.'}
               </div>
             ) : (
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredSalons.map((s) => (
+                {filteredSalons.map((s) => {
+                  const cardIsMed = s.businessType === 'medical';
+                  return (
                   <div
                     key={s._id}
                     className={`card-warm rounded-2xl p-5 text-left transition space-y-3 flex flex-col justify-between ${
-                      isMedical ? 'hover:border-teal-400/60' : 'hover:border-[#C2410C]/40'
+                      cardIsMed ? 'hover:border-teal-400/60' : 'hover:border-[#C2410C]/40'
                     }`}
                   >
                     <div className="space-y-2">
@@ -713,15 +715,15 @@ export const AuthView: React.FC<Props> = ({
                             {isSuperAdminPortal && (
                               <span
                                 className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ml-1 ${
-                                  s.businessType === 'medical' ? 'bg-teal-100 text-teal-800' : 'bg-orange-100 text-[#C2410C]'
+                                  cardIsMed ? 'bg-teal-100 text-teal-800' : 'bg-orange-100 text-[#C2410C]'
                                 }`}
                               >
-                                {s.businessType === 'medical' ? 'Medical' : 'Salon'}
+                                {cardIsMed ? 'Medical' : 'Salon'}
                               </span>
                             )}
                           </div>
                           <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5">
-                            <MapPin className={`w-3 h-3 ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`} />
+                            <MapPin className={`w-3 h-3 ${cardIsMed ? 'text-teal-700' : 'text-[#C2410C]'}`} />
                             {s.address ? `${s.address}, ` : ''}{s.city || 'India'}
                           </div>
                           {s.openTime && s.closeTime && (
@@ -734,7 +736,7 @@ export const AuthView: React.FC<Props> = ({
                       </div>
                       <div className="inline-flex items-center gap-1 font-bold text-amber-600 text-sm bg-amber-50 px-2.5 py-1 rounded-lg">
                         <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                        {s.salonRatingAvg ? `${s.salonRatingAvg} / 5 (${s.salonRatingCount})` : `New ${isMedical ? 'Medical' : 'Salon'}`}
+                        {s.salonRatingAvg ? `${s.salonRatingAvg} / 5 (${s.salonRatingCount})` : `New ${cardIsMed ? 'Medical' : 'Salon'}`}
                       </div>
                     </div>
 
@@ -751,13 +753,14 @@ export const AuthView: React.FC<Props> = ({
                       )}
                       <button
                         onClick={() => onOpenSalonUrl(s.slug)}
-                        className={`ml-auto font-bold inline-flex items-center gap-0.5 cursor-pointer ${isMedical ? 'text-teal-700' : 'text-[#C2410C]'}`}
+                        className={`ml-auto font-bold inline-flex items-center gap-0.5 cursor-pointer ${cardIsMed ? 'text-teal-700' : 'text-[#C2410C]'}`}
                       >
                         Login <ArrowRight className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
